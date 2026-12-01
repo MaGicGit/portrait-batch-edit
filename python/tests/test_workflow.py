@@ -1,17 +1,19 @@
 import csv
 import json
+import os
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from PIL import Image
+from PIL import ExifTags, Image
 
 from portrait_edit.contact_sheets import make_contact_sheets
 from portrait_edit.plan import validate_and_export
-from portrait_edit.scanner import scan_lightroom_manifest
+from portrait_edit.scanner import scan_folder, scan_lightroom_manifest
 
 
 def photoshop_item(decision="retouch"):
@@ -63,6 +65,106 @@ class WorkflowTests(unittest.TestCase):
         first = files["apply_csv"].read_bytes()
         self.assertEqual(first, self.export()["apply_csv"].read_bytes())
 
+    def test_swapped_previews_are_rejected_before_publishing(self):
+        before = self.export()["apply_csv"].read_bytes()
+        first, second = self.data["photos"][:2]
+        first["preview_path"], second["preview_path"] = second["preview_path"], first["preview_path"]
+        with self.assertRaises(ValueError) as caught:
+            self.export()
+        for photo in (first, second):
+            self.assertIn(photo["source_path"], str(caught.exception))
+        self.assertEqual((self.job / "output/apply-plan.csv").read_bytes(), before)
+
+    def test_same_preview_names_and_optional_photo_identity(self):
+        manifest = json.loads(self.manifest.read_text("utf-8"))
+        for source, photo in zip(manifest["photos"], self.data["photos"]):
+            folder = Path(source["source_path"]).parent
+            folder.mkdir()
+            preview = folder / "同名预览.jpg"
+            preview.write_bytes(Path(source["preview_path"]).read_bytes())
+            source["preview_path"] = photo["preview_path"] = str(preview)
+            photo["uuid"] = source["uuid"]
+        self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        first, second = self.data["photos"][:2]
+        if os.name == "nt":
+            first["preview_path"] = first["preview_path"].upper().replace("\\", "/")
+        result = self.export()
+        actual = json.loads(result["normalized_plan"].read_text("utf-8"))["photos"][0]
+        self.assertEqual(actual["preview_path"], manifest["photos"][0]["preview_path"])
+        first["uuid"] = second["uuid"]
+        with self.assertRaisesRegex(ValueError, "UUID"):
+            self.export()
+        first["uuid"] = actual["uuid"]
+        first["preview_path"] = second["preview_path"]
+        with self.assertRaisesRegex(ValueError, "预览与原片不匹配"):
+            self.export()
+        manifest["photos"][0]["preview_path"] = second["preview_path"]
+        self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "同一预览对应两张原片"):
+            self.export()
+        manifest["photos"][0]["source_path"] = first["source_path"] = "中文,人像.ARW"
+        self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "完整路径"):
+            self.export()
+
+    def test_clamp_respects_the_original_direction_and_reports_deltas(self):
+        manifest = json.loads(self.manifest.read_text("utf-8"))
+        for source, item, base, requested in zip(
+                manifest["photos"], self.data["photos"], [1.2, -1.2, 0.2], [1.3, -1.4, 1.3]):
+            source["current_settings"] = {"Exposure2012": base}
+            item["global_settings"]["Exposure2012"] = requested
+        self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        outputs = self.export()
+        with outputs["apply_csv"].open(encoding="utf-8-sig", newline="") as stream:
+            values = {row["uuid"]: row["Exposure2012"] for row in csv.DictReader(stream)}
+        self.assertEqual(values, {"id-0": "", "id-1": "", "id-2": "1.0"})
+        photos = json.loads(outputs["normalized_plan"].read_text("utf-8"))["photos"]
+        for photo, base in zip(photos[:2], (1.2, -1.2)):
+            change = photo["setting_changes"]["Exposure2012"]
+            self.assertEqual((change["status"], change["final"], change["delta"]), ("skipped", base, 0))
+        last = photos[2]["setting_changes"]["Exposure2012"]
+        self.assertEqual((last["current"], last["requested"], last["final"], last["delta"]), (0.2, 1.3, 1, 0.8))
+        report = outputs["report"].read_text("utf-8")
+        for label in ("当前值", "方案目标", "最终值", "变化量", "跳过"):
+            self.assertIn(label, report)
+
+    def test_sequence_uses_capture_time_and_links_flags_to_the_right_photo(self):
+        manifest = json.loads(self.manifest.read_text("utf-8"))
+        stamps = ["2026-11-30T12:01:10+08:00", "2026-11-30T04:01:01Z", None]
+        for source, photo, stamp, value in zip(manifest["photos"], self.data["photos"], stamps, (0.6, 2, 0.1)):
+            source.update(captured_at=stamp, current_settings={"Exposure2012": 0})
+            photo.update(style_group="sun", global_settings={"Exposure2012": value})
+        self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        self.data["style_groups"] = self.data["style_groups"][1:]
+        self.data["photos"][0]["photoshop_review"] = [photoshop_item("check_original")]
+        self.data["photos"].reverse()
+        report = self.export()["report"].read_text("utf-8")
+        strip = report.split('aria-label="同组连拍对照"', 1)[1].split("</div>", 1)[0]
+        frames = re.findall(r"<figure>(.*?)</figure>", strip, re.S)
+        self.assertEqual(len(frames), 3)
+        for frame, anchor in zip(frames, (2, 3, 1)):
+            self.assertIn(f'href="#photo-{anchor}"', frame)
+        self.assertIn("触及限幅", frames[0])
+        self.assertIn("调整幅度大", frames[1])
+        self.assertIn("原片 1:1 复核", frames[1])
+        self.assertNotIn("触及限幅", frames[1])
+        self.assertIn("拍摄时间未记录", frames[2])
+        self.assertNotIn('class="flag"', frames[2])
+        for row in manifest["photos"]:
+            row["captured_at"] = "2026:11:30 12:00:00"
+        self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        strip = self.export()["report"].read_text("utf-8").split('aria-label="同组连拍对照"', 1)[1].split("</div>", 1)[0]
+        self.assertEqual(re.findall(r'href="#photo-(\d+)"', strip), ["3", "2", "1"])
+
+    def test_folder_scan_reads_camera_capture_time_with_subseconds(self):
+        folder = self.job / "camera"
+        folder.mkdir()
+        exif = Image.Exif()
+        exif[ExifTags.IFD.Exif] = {0x9003: "2026:11:30 08:00:00", 0x9291: "042", 0x9011: "+08:00"}
+        Image.new("RGB", (4, 4)).save(folder / "frame.jpg", exif=exif)
+        manifest = json.loads(scan_folder(folder, self.job / "scan").read_text("utf-8"))
+        self.assertEqual(manifest["photos"][0]["captured_at"], "2026:11:30 08:00:00.042+08:00")
+
     def test_detailed_review_is_ordered_and_separate_from_develop_settings(self):
         def read_rows(path):
             with path.open(encoding="utf-8-sig", newline="") as file:
@@ -107,10 +209,6 @@ class WorkflowTests(unittest.TestCase):
         for key in app_files:
             updated = read_rows(result[key])
             original = original_app_rows[key]
-            # The review text participates in the revision hash, but supplies no Lightroom settings.
-            self.assertNotEqual(updated[0]["revision"], original[0]["revision"])
-            for row in updated + original:
-                del row["revision"]
             self.assertEqual(original, updated)
             self.assertTrue({"location", "observation", "stop_when", "instruction"}.isdisjoint(updated[0]))
 
@@ -136,7 +234,7 @@ class WorkflowTests(unittest.TestCase):
         for card, photo in zip(cards, (photos[0], photos[2])):
             source = photo["source_path"]
             self.assertIn(source, card)
-            self.assertIn(Path(photo["preview_path"]).as_uri(), card)
+            self.assertIn(Path(photo["preview_path"]).resolve().as_uri(), card)
             anchor = re.search(r'<a href="#([^"]+)">中文,人像\.ARW</a>', card).group(1)
             detail = report.split(f'<article id="{anchor}">', 1)[1].split("</article>", 1)[0]
             self.assertIn(source, detail)
@@ -163,27 +261,20 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("本批已评估，暂无 Photoshop 精修建议", complete)
         self.assertNotIn("尚无结构化评估", complete)
 
-    def test_photoshop_review_only_changes_lightroom_revision(self):
-        def read_application_rows(files):
-            rows = {}
-            for key in ("preview_csv", "apply_csv"):
-                with files[key].open(encoding="utf-8-sig", newline="") as stream:
-                    rows[key] = list(csv.DictReader(stream))
-            return rows
-
+    def test_photoshop_review_only_changes_review_revision(self):
         before = self.export()
-        original = read_application_rows(before)
+        original = {k: before[k].read_bytes() for k in ("preview_csv", "apply_csv")}
+        previous = json.loads(before["normalized_plan"].read_text("utf-8"))
         local_csv = before["local_adjustments"].read_bytes()
         reviews = [photoshop_item()]
         self.data["photos"][1]["photoshop_review"] = reviews
         after = self.export()
-        updated = read_application_rows(after)
-        for key in original:
-            self.assertNotEqual([row.pop("revision") for row in original[key]],
-                                [row.pop("revision") for row in updated[key]])
-        self.assertEqual(original, updated)
+        for key, data in original.items():
+            self.assertEqual(data, after[key].read_bytes())
         self.assertEqual(local_csv, after["local_adjustments"].read_bytes())
         normalized = json.loads(after["normalized_plan"].read_text("utf-8"))
+        self.assertNotEqual(previous["review_revision"], normalized["review_revision"])
+        self.assertEqual(previous["develop_revision"], normalized["develop_revision"])
         self.assertEqual(reviews, normalized["photos"][1]["photoshop_review"])
 
     def test_invalid_photoshop_review(self):
@@ -223,6 +314,46 @@ class WorkflowTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.export()
                 self.assertEqual((self.job / "output/apply-plan.csv").read_bytes(), before)
+
+    def test_interrupted_publication_can_retry_without_mixing_revisions(self):
+        outputs = self.export()
+        before = {name: p.read_bytes() for name, p in outputs.items()}
+        self.data["photos"][0]["global_settings"]["Exposure2012"] = 0.4
+        replace = os.replace
+
+        def locked_report(source, target):
+            if Path(target) == outputs["report"]:
+                raise PermissionError("report is open")
+            return replace(source, target)
+
+        with patch("portrait_edit.plan.os.replace", side_effect=locked_report):
+            with self.assertRaises(PermissionError):
+                self.export()
+        self.assertEqual(before, {name: p.read_bytes() for name, p in outputs.items()})
+        after = self.export()
+        self.assertNotEqual(before["apply_csv"], after["apply_csv"].read_bytes())
+
+    def test_develop_revision_tracks_baseline_group_representative_and_targets(self):
+        def revision():
+            return json.loads(self.export()["normalized_plan"].read_text("utf-8"))["develop_revision"]
+
+        manifest = json.loads(self.manifest.read_text("utf-8"))
+        original = revision()
+        self.data["photos"].reverse()
+        self.data["style_groups"][0]["style_name"] = "新的展示标题"
+        self.assertEqual(revision(), original)
+        self.data["photos"][0]["global_settings"]["Exposure2012"] = 0.5
+        changed = revision()
+        self.assertNotEqual(changed, original)
+        self.data["photos"][1]["preview"] = True
+        new_rep = revision()
+        self.assertNotEqual(new_rep, changed)
+        self.data["photos"][0]["style_group"] = "shade"
+        regrouped = revision()
+        self.assertNotEqual(regrouped, new_rep)
+        manifest["photos"][0]["current_settings"] = {"Exposure2012": 0.1}
+        self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        self.assertNotEqual(revision(), regrouped)
 
     def test_cli_from_external_job_directory(self):
         def run(*args):

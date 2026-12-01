@@ -4,9 +4,11 @@ import csv
 import hashlib
 import json
 import math
+import ntpath
 import os
 import tempfile
-from pathlib import Path
+from contextlib import contextmanager
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -16,8 +18,8 @@ from .report import write_report
 RESOURCES = Path(__file__).parent
 BOUNDS = json.loads((RESOURCES / "develop-settings.json").read_text("utf-8"))["settings"]
 SCHEMA = Draft202012Validator(json.loads((RESOURCES / "edit-plan.schema.json").read_text("utf-8")))
-CSV_FIELDS = ["revision", "source_path", "uuid", "catalog_id", "develop_stamp",
-              "style_group", "representative", *BOUNDS]
+IDENTITY_FIELDS = ("source_path", "uuid", "catalog_id", "develop_stamp", "style_group")
+CSV_FIELDS = ["revision", *IDENTITY_FIELDS, "representative", *BOUNDS]
 REVIEW_DETAILS = ("location", "observation", "stop_when")
 
 
@@ -41,7 +43,49 @@ def load_json(path: str | Path) -> dict[str, Any]:
 
 
 def _norm_path(value: str) -> str:
-    return os.path.normpath(value.replace("/", "\\")).casefold()
+    if os.name == "nt" or ntpath.splitdrive(value)[0] or "\\" in value:
+        return ntpath.normcase(ntpath.normpath(value))
+    return os.path.normpath(value)
+
+
+def _review_settings(source, requested, warnings):
+    path = source["source_path"]
+    baseline = source.get("current_settings")
+    safe, changes = {}, {}
+    for name, value in requested.items():
+        if name not in BOUNDS:
+            raise ValueError(f"{path}: unsupported Develop setting {name}")
+        if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value):
+            raise ValueError(f"{path}: {name} must be a finite number")
+        if name in {"Temperature", "Tint"} and source.get("file_format", "").upper() in {
+            "JPG", "JPEG", "TIFF", "PNG", "PSD"
+        }:
+            raise ValueError(f"{path}: use IncrementalTemperature / IncrementalTint for rendered files")
+        if baseline is not None and name not in baseline:
+            raise ValueError(f"{path}: {name} is unavailable for this photo")
+        current = baseline[name] if baseline is not None else None
+        if baseline is not None and (isinstance(current, bool) or not isinstance(current, (int, float))
+                                     or not math.isfinite(current)):
+            raise ValueError(f"{path}: invalid baseline for {name}")
+        limits = BOUNDS[name]
+        low, high = limits["min"], limits["max"]
+        final = max(low, min(high, value))
+        status = "planned"
+        if final != value:
+            status = "clamped"
+            if current is not None and not min(current, value) <= final <= max(current, value):
+                warnings.append(f"{path} · {name}: {value} → {final}，超出原定调整方向或幅度，跳过并沿用 {current}")
+                status, final = "skipped", current
+            else:
+                warnings.append(f"{path} · {name}: {value} → {final}")
+        if status != "skipped":
+            safe[name] = final
+        delta = round(final - current, 8) if current is not None else None
+        threshold = limits.get("review_delta", (high - low) / 4)
+        changes[name] = {"current": current, "requested": value, "final": final, "delta": delta,
+                         "status": status, "large_change": delta is not None and abs(delta) >= threshold,
+                         "at_limit": status != "planned" or (value in (low, high) and delta != 0)}
+    return safe, changes
 
 
 def _normalize(manifest, plan):
@@ -51,70 +95,177 @@ def _normalize(manifest, plan):
     groups = [g["id"] for g in plan["style_groups"]]
     if len(groups) != len(set(groups)):
         raise ValueError("Duplicate style group ID")
-    known = {}
-    for photo in manifest["photos"]:
-        key = _norm_path(photo["source_path"])
+    known, preview_sources = {}, {}
+    for position, photo in enumerate(manifest["photos"]):
+        source_path = photo["source_path"]
+        if not (Path(source_path).is_absolute() or PureWindowsPath(source_path).is_absolute()):
+            raise ValueError(f"清单缺少原片的完整路径 {source_path}")
+        key = _norm_path(source_path)
         if key in known:
             raise ValueError(f"Ambiguous source in manifest: {photo['source_path']}")
-        known[key] = photo
+        known[key] = (position, photo)
+        if photo.get("preview_path"):
+            if not Path(photo["preview_path"]).is_absolute():
+                raise ValueError(f"清单缺少预览的完整路径 {source_path} / {photo['preview_path']}")
+            preview_key = _norm_path(photo["preview_path"])
+            if preview_key in preview_sources:
+                raise ValueError(f"同一预览对应两张原片：{preview_sources[preview_key]} / {photo['source_path']}")
+            preview_sources[preview_key] = photo["source_path"]
 
     normalized, warnings = [], []
     for item in plan["photos"]:
         path = item["source_path"]
-        source = known.pop(_norm_path(path), None)
-        if not source:
+        match = known.pop(_norm_path(path), None)
+        if match is None:
             raise ValueError(f"Unknown or repeated photo: {path}")
+        position, source = match
         if not source.get("preview_path") or not Path(source["preview_path"]).is_file():
             raise ValueError(f"Missing preview for {path}. Export a Lightroom preview first.")
+        supplied = _norm_path(item["preview_path"])
+        if supplied != _norm_path(source["preview_path"]):
+            owner = preview_sources.get(supplied)
+            raise ValueError(f"预览与原片不匹配 {path}\n清单预览 {source['preview_path']}\n方案预览 {item['preview_path']}"
+                             + (f"\n该预览属于 {owner}" if owner else ""))
+        if item.get("uuid") and item["uuid"] != source.get("uuid"):
+            raise ValueError(f"{path}: 方案 UUID 与清单不匹配")
         if item["style_group"] not in groups:
             raise ValueError(f"Unknown group for {path}: {item['style_group']}")
-        safe = {}
-        for name, value in item["global_settings"].items():
-            if name not in BOUNDS:
-                raise ValueError(f"{path}: unsupported Develop setting {name}")
-            if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value):
-                raise ValueError(f"{path}: {name} must be a finite number")
-            if name in {"Temperature", "Tint"} and source.get("file_format", "").upper() in {
-                "JPG", "JPEG", "TIFF", "PNG", "PSD"
-            }:
-                raise ValueError(f"{path}: use IncrementalTemperature / IncrementalTint for rendered files")
-            baseline = source.get("current_settings")
-            if baseline is not None and name not in baseline:
-                raise ValueError(f"{path}: {name} is unavailable for this photo")
-            limits = BOUNDS[name]
-            safe[name] = max(limits["min"], min(limits["max"], value))
-            if safe[name] != value:
-                warnings.append(f"{path} · {name}: {value} → {safe[name]}")
+        safe, changes = _review_settings(source, item["global_settings"], warnings)
         normalized.append({**item, "source_path": source["source_path"],
                            "preview_path": source["preview_path"], "global_settings": safe,
+                           "setting_changes": changes, "captured_at": source.get("captured_at"),
+                           "manifest_order": position,
                            **{k: source.get(k) or "" for k in ("uuid", "catalog_id", "develop_stamp")}})
     if known:
-        raise ValueError("Plan is missing photos: " + ", ".join(p["source_path"] for p in known.values()))
+        raise ValueError("Plan is missing photos: " + ", ".join(p["source_path"] for _, p in known.values()))
 
     reps = {}
     for item in normalized:
         group = item["style_group"]
-        rank = (item.get("preview", False), item.get("score", 0))
+        rank = (item.get("preview", False), item.get("score", 0), -item["manifest_order"])
         if group not in reps or rank > reps[group][0]:
             reps[group] = rank, item
     if set(reps) != set(groups):
         raise ValueError("Every declared group needs at least one photo")
     for item in normalized:
         item["preview"] = item is reps[item["style_group"]][1]
-    return {**plan, "photos": normalized, "warnings": warnings}
+    return {**{k: v for k, v in plan.items() if k not in ("develop_revision", "review_revision", "legacy_csv_revision")},
+            "photos": normalized, "warnings": warnings}
+
+
+def _digest(value) -> str:
+    data = json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def _application_row(photo):
+    # Represent equivalent slider inputs (including signed zero) identically in both CSVs.
+    return {**{k: photo[k] for k in IDENTITY_FIELDS}, "representative": int(photo["preview"]),
+            **{k: float(v) or 0.0 for k, v in photo["global_settings"].items()}}
+
+
+@contextmanager
+def _publication_lock(out):
+    # A stable lock inode is shared by simultaneous validators and released on process exit.
+    with (out / ".validate.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _publish(stage, out, names):
+    replaced = []
+    try:
+        for name in names:
+            new, old = stage / name, out / name
+            if not new.is_file():
+                continue  # A verified legacy CSV stays in place.
+            backup = stage / (name + ".previous")
+            if old.is_file():
+                previous = old.read_bytes()
+                if previous == new.read_bytes():
+                    continue
+                backup.write_bytes(previous)
+            os.replace(new, old)
+            replaced.append((old, backup))
+    except OSError:
+        # In particular, a review CSV may be open in Excel on Windows.
+        for old, backup in reversed(replaced):
+            if backup.exists():
+                os.replace(backup, old)
+            else:
+                os.replace(old, stage / old.name)
+        raise
+
+
+def _legacy_csv_revision(out, rows, revision, baselines):
+    """Retain a previously published v1 CSV pair only while its actual application rows match."""
+    try:
+        previous_text = (out / "normalized-plan.json").read_text("utf-8")
+        previous = json.loads(previous_text)
+        if not isinstance(previous, dict):
+            return None
+        if "develop_revision" in previous:
+            if previous["develop_revision"] != revision or not previous.get("legacy_csv_revision"):
+                return None
+            legacy = previous["legacy_csv_revision"]
+        else:
+            # v1 did not persist these baselines, so old approvals cannot vouch for them.
+            if baselines:
+                return None
+            legacy = hashlib.sha256(previous_text.encode("utf-8")).hexdigest()
+        if not isinstance(legacy, str) or len(legacy) != 64 or any(c not in "0123456789abcdef" for c in legacy):
+            return None
+
+        def read(name):
+            with (out / name).open(encoding="utf-8-sig", newline="") as file:
+                reader = csv.DictReader(file)
+                if reader.fieldnames != CSV_FIELDS:
+                    raise ValueError("unexpected CSV header")
+                return list(reader)
+
+        full = read("apply-plan.csv")
+        if read("preview-plan.csv") != [r for r in full if r["representative"] == "1"]:
+            return None
+        actual = []
+        for row in full:
+            if row["revision"] != legacy or row["representative"] not in ("0", "1") or None in row:
+                return None
+            actual.append({**{k: row[k] for k in IDENTITY_FIELDS}, "representative": int(row["representative"]),
+                           **{k: float(row[k]) for k in BOUNDS if row[k] != ""}})
+        if sorted(actual, key=lambda row: row["source_path"]) == rows:
+            return legacy
+    except (FileNotFoundError, ValueError, KeyError, TypeError, csv.Error):
+        pass
+    return None
 
 
 def validate_and_export(manifest_path: str | Path, plan_path: str | Path,
                         out_dir: str | Path) -> dict[str, Path]:
-    plan = _normalize(load_json(manifest_path), load_json(plan_path))
-    payload = json.dumps(plan, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
-    revision = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    manifest = load_json(manifest_path)
+    plan = _normalize(manifest, load_json(plan_path))
+    rows = sorted((_application_row(photo) for photo in plan["photos"]), key=lambda row: row["source_path"])
+    # Older manifests may supply slider baselines without a Lightroom Develop fingerprint.
+    baselines = {p["source_path"]: p["current_settings"] for p in manifest["photos"]
+                 if not p.get("develop_stamp") and p.get("current_settings") is not None}
+    revision = _digest([rows, baselines])
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     names = {"normalized_plan": "normalized-plan.json", "local_adjustments": "local-adjustment-review.csv",
              "report": "report.html", "preview_csv": "preview-plan.csv", "apply_csv": "apply-plan.csv"}
-    with tempfile.TemporaryDirectory(dir=out) as staging:
+    with _publication_lock(out), tempfile.TemporaryDirectory(dir=out) as staging:
         stage = Path(staging)
+        legacy = _legacy_csv_revision(out, rows, revision, baselines)
+        plan["develop_revision"] = revision
+        plan["review_revision"] = _digest(plan)
+        if legacy:
+            plan["legacy_csv_revision"] = legacy
+        payload = json.dumps(plan, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
         (stage / names["normalized_plan"]).write_text(payload, encoding="utf-8")
         write_report(stage / names["normalized_plan"], stage / names["report"])
         with (stage / names["local_adjustments"]).open("w", newline="", encoding="utf-8-sig") as f:
@@ -126,16 +277,14 @@ def validate_and_export(manifest_path: str | Path, plan_path: str | Path,
                     writer.writerow([item["source_path"], item["style_group"], local["target"], local["status"],
                                      local["instruction"], json.dumps(local.get("settings", {}), ensure_ascii=False),
                                      *(local.get(key, "") for key in REVIEW_DETAILS)])
-        for kind in ("preview_csv", "apply_csv"):
-            with (stage / names[kind]).open("w", newline="", encoding="utf-8-sig") as f:
-                writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
-                writer.writeheader()
-                for item in plan["photos"]:
-                    if kind == "preview_csv" and not item["preview"]:
-                        continue
-                    row = {key: item[key] for key in ("source_path", "uuid", "catalog_id", "develop_stamp", "style_group")}
-                    writer.writerow({**row, "revision": revision, "representative": int(item["preview"]),
-                                     **item["global_settings"]})
-        for name in names.values():
-            os.replace(stage / name, out / name)
+        if not legacy:
+            for kind in ("preview_csv", "apply_csv"):
+                with (stage / names[kind]).open("w", newline="", encoding="utf-8-sig") as f:
+                    writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
+                    writer.writeheader()
+                    for row in rows:
+                        if kind == "apply_csv" or row["representative"]:
+                            writer.writerow({**row, "revision": revision})
+        order = ("preview_csv", "apply_csv", "local_adjustments", "report", "normalized_plan")
+        _publish(stage, out, (names[k] for k in order))
     return {key: out / name for key, name in names.items()}

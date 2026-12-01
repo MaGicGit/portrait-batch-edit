@@ -21,10 +21,16 @@ def _image_info(path: Path) -> dict[str, Any]:
             info["format"] = (im.format or path.suffix.lstrip(".")).lower()
             exif = im.getexif()
             if exif:
-                tag_names = {v: k for k, v in ExifTags.TAGS.items()}
-                dt = exif.get(tag_names.get("DateTimeOriginal", -1))
+                # Cameras normally store DateTimeOriginal and its fractions in the Exif sub-IFD.
+                capture = exif.get_ifd(ExifTags.IFD.Exif)
+                dt = capture.get(0x9003) or exif.get(0x9003)
                 if dt:
-                    info["captured_at"] = str(dt)
+                    stamp = str(dt).strip()
+                    fraction = str(capture.get(0x9291) or exif.get(0x9291) or "").strip()
+                    if fraction.isdigit():
+                        stamp += "." + fraction
+                    offset = str(capture.get(0x9011) or exif.get(0x9011) or "").strip()
+                    info["captured_at"] = stamp + offset
     except Exception:
         pass
     return info

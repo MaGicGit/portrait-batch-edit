@@ -41,8 +41,8 @@ description: 从提示词自动导出 Lightroom Classic 当前选区或已导入
 
 ## 审阅与应用
 
-运行 `& $pythonBin -m portrait_edit.cli validate --manifest "$job\manifest.json" --plan "$job\ai-edit-plan.json" --out "$job\output"`。使用 `normalized-plan.json` 和 `report.html` 核对代表照、限幅和局部建议。输出可点击的报告路径、照片数、分组数及主要复核点。报告总览下的「Photoshop 精修候选」供摄影师审完 Lightroom 效果后挑片，点文件名可跳到该片的显影方案。
+运行 `& $pythonBin -m portrait_edit.cli validate --manifest "$job\manifest.json" --plan "$job\ai-edit-plan.json" --out "$job\output"`。使用 `normalized-plan.json` 和 `report.html` 核对代表照、限幅和局部建议。输出可点击的报告路径、照片数、分组数及主要复核点。在「同组连拍对照」按时间比较输入预览，优先复核被标记的照片。逐张核对滑块的当前值、方案目标、最终值和变化量，关注因限幅而跳过的滑块。报告总览下的「Photoshop 精修候选」供摄影师审完 Lightroom 效果后挑片，点文件名可跳到该片的显影方案。
 
-在 Lightroom 的 `Apply Plan to Virtual Copies` 菜单先选择 `preview-plan.csv`，经用户确认创建每组代表照。用户检查实际虚拟副本并明确认可本版效果后，再选择同目录的 `apply-plan.csv` 并确认。若修改了方案或手调了代表照，请把调整写回 JSON，重新生成并审阅。取消或中断后使用同一份 CSV 续做。
+在 Lightroom 的 `Apply Plan to Virtual Copies` 菜单先选择 `preview-plan.csv`，经用户确认创建每组代表照。用户检查实际虚拟副本并明确认可本版效果后，再选择同目录的 `apply-plan.csv` 并确认。只改 Photoshop、局部建议或备注时重新运行 validate 更新审阅版本，可沿用已确认的代表照。若更改全局目标、原片显影基线、分组、代表照或手调了代表照，请更新方案并重新打样。取消或中断后使用同一份 CSV 续做。
 
 按实际进度说明「方案已生成」「代表照已创建」或「批量应用已完成」。已生成 CSV 时只能确认方案就绪。局部蒙版清单供使用者在虚拟副本上逐项操作。

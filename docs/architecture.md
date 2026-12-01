@@ -5,7 +5,7 @@ Codex 提示词 → Lightroom 导出指定选区或文件夹的原片预览 → 
 | 模块 | 职责 |
 | --- | --- |
 | `lightroom_export.py`、`ExportRequest.lua` | 通过 Lightroom 的 URLHandler 投递本机请求编号，从临时请求文件读取选片范围和工作目录，向 Codex 返回完成、取消或失败结果 |
-| `PreviewExport.lua` | 自动请求与手动菜单 `ExportPreviews.lua` 共用的导出逻辑。请求渲染后的 JPEG，记录原片 UUID、路径、目录标识、显影指纹和支持的滑块读数。全部完成后发布 manifest |
+| `PreviewExport.lua`、`NewFiles.lua` | 自动请求和手动菜单共用导出逻辑。Windows 中文路径使用一个本机 PowerShell 进程按批写入，路径和二进制数据经标准输入传递。使用新文件模式，核对写入字节数后发布清单 |
 | `scanner.py`、`contact_sheets.py` | 解析 Lightroom 或文件夹输入；索引保留每格到源照片的映射 |
 | `plan.py`、`report.py` | 校验 v1.0 JSON、源片覆盖和风格组，限制数值范围，生成报告和同一版本的预览与批量 CSV |
 | `Csv.lua`、`Bounds.lua`、`Develop.lua` | 解析带引号的 CSV，独立检查参数边界，校验实际显影回读。测试检查 Python 与 Lua 的范围一致 |
@@ -13,8 +13,18 @@ Codex 提示词 → Lightroom 导出指定选区或文件夹的原片预览 → 
 
 ## 版本和中断恢复
 
-输出 CSV 中的 `revision` 由归一化方案的 SHA-256 派生。插件比较两份 CSV 的全部代表行，使用整份批量 CSV 的摘要标识一次修图版本。摘要用于判别内容变化。每张照片的完成记录保存在 Lightroom 插件专属目录属性中。
+归一化 JSON 记录 `develop_revision` 和 `review_revision`。前者由完整原片身份、显影指纹、分组、代表照标记和实际要写入的滑块目标计算 SHA-256。缺少指纹但有滑块基线的清单使用所记录的基线。应用行按完整原片路径排序，备注或方案行顺序变化可沿用原来的应用文件。后者标识这版审阅内容，包括局部建议、Photoshop 候选及限幅说明。
+
+Lightroom 仍比较两份 CSV 的全部代表行，用整份批量 CSV 的摘要查找目录中的副本记录。升级时，校验器在原输出目录核对旧版归一化 JSON 的摘要、两份 CSV 的版本、全部显影行和代表行。全部匹配会保留两个文件的原始字节，并在 JSON 中记录 `legacy_csv_revision`。证据不完整或应用内容变化时发布新版本。
+
+同一输出目录的校验器通过 `.validate.lock` 依次发布结果。文件内容相同时沿用现有文件。遇到文件占用等写入错误时，已替换的输出会恢复到本次发布前的版本。
 
 创建副本前写入待完成标记，验证返回对象是预期原片的虚拟副本，写入绝对值并回读；成功后记录副本 UUID。重试会定位已完成副本，或继续本版唯一的待完成副本。如发现有歧义的同名副本会指出原片。原片显影已改变时需重新导出；已手调代表照时需把修改同步到新方案并重新预览。旧版 manifest 缺少的指纹无法事后还原。
 
 Lightroom 的显影接口具有版本差异。SDK 对虚拟副本、显影与写入事务的说明见 [Adobe SDK 入口](https://developer.adobe.com/lightroom-classic/) 和 [LrPhoto API 参考](https://lrc.mcor.dev/modules/LrPhoto.html)。
+
+## 连拍对照
+
+每个含两张以上照片的风格组按拍摄时间并排展示输入预览。全组时间戳均带时区时按绝对时间排序，混有相机本地时间时按记录的钟表时间排序。同一时刻按清单顺序排列，缺失或无效时间放到组末。对于同名文件，图下注明所在目录。
+
+「调整幅度大」按有基线的滑块最终变化量判断。默认阈值是项目允许区间的四分之一，曝光为 0.50 EV。RAW 色温和色调阈值分别为 600 K 和 10，可在 `develop-settings.json` 的 `review_delta` 中调整。「触及限幅」标记被限制、因限幅跳过或调整到边界的照片。「原片 1:1 复核」来自该片的 `photoshop_review[].decision = check_original`。标记供摄影师定位需要比较的画面。

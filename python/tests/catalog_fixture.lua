@@ -65,12 +65,17 @@ local progress = {setPortionComplete=function() end, setCaption=function() end,
                   isCanceled=function() return cancelProgress end, done=function() end}
 modules.LrApplication = {activeCatalog=function() return catalog end}
 modules.LrMD5 = {digest=md5}
+modules.LrStringUtils = {encodeBase64=function(bytes)
+    -- The Python callback accepts UTF-8 text; JPEGs contain arbitrary bytes.
+    return encodeHexAsBase64((bytes:gsub(".", function(c) return string.format("%02x", c:byte()) end)))
+end}
 modules.LrTasks = {pcall=pcall}
 modules.LrFunctionContext = {postAsyncTaskWithContext=function(t,fn) fn({}) end,
                              callWithContext=function(t,fn) fn({}) end}
 modules.LrPathUtils = {leafName=leaf, parent=parent, child=child, isAbsolute=isAbsolute,
                        getStandardFilePath=function(key) return assert(({home=requestHome, temp=tempDir})[key]) end}
 modules.LrFileUtils = {exists=exists, readFile=read, createAllDirectories=mkdir, move=move,
+                       fileAttributes=function(path) return {fileSize=fileSize(path)} end,
                        chooseUniqueFileName=function(path) assert(not exists(path)); return path end}
 modules.LrDate = {currentTime=os.time}
 modules.LrDialogs = {runOpenPanel=function() panelCount=(panelCount or 0)+1; return {chosenPath} end,
@@ -81,4 +86,4 @@ modules.LrDialogs = {runOpenPanel=function() panelCount=(panelCount or 0)+1; ret
 function import(name) return assert(modules[name], name) end
 function copyCount(i) return #sources[i].copies end
 function settings(i, copy) return (copy and sources[i].copies[1] or sources[i]).settings end
-_PLUGIN={}; WIN_ENV=true; answer="ok"
+_PLUGIN={}; answer="ok"

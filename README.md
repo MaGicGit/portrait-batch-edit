@@ -32,7 +32,7 @@
 
    按文件夹处理时，可把第一句换成「处理 Lightroom 已导入的原片目录 `D:\照片\秋日人像`，包含子目录」。默认工作目录为 `%USERPROFILE%\PortraitBatchEdit\jobs\session-001`，每批自动取下一个可用编号。也可以在提示词中写「工作目录用 `D:\LrAI\session-001`」。给出已有的 Lightroom 导出清单时会直接从该批次继续。
 
-4. 打开 `output\report.html` 审阅分组与参数。报告内的「Photoshop 精修候选」按照片列出处理位置和停手条件，可在看过 Lightroom 效果后据此挑片。在 Lightroom 运行 `Portrait Batch Edit - Apply Plan to Virtual Copies`，选择 `output\preview-plan.csv` 并确认。每组会生成一张名为 `AI Retouch …` 的代表照虚拟副本。在「修改照片」中与原片对照，特别检查肤色、高光和背景。
+4. 打开 `output\report.html`。在「同组连拍对照」按拍摄顺序比较脸部亮度与冷暖，点击片名可查看该片滑块的当前值、方案目标、最终值和变化量。「Photoshop 精修候选」列出需要精修或回看原片的位置。在 Lightroom 运行 `Portrait Batch Edit - Apply Plan to Virtual Copies`，选择 `output\preview-plan.csv` 并确认。每组会生成一张名为 `AI Retouch …` 的代表照虚拟副本。在「修改照片」中与原片对照，特别检查肤色、高光和背景。
 5. 满意后运行同一个菜单，选择同一目录的 `apply-plan.csv`，点击「确认并批量应用」。代表照计入最终数量，只为其余照片续做副本。要修改风格时，让 Codex 更新 JSON 再次运行校验，新版方案需要重新预览。
 
 ## 产物
@@ -47,6 +47,10 @@
 | `output\report.html`、`output\local-adjustment-review.csv` | 中文审阅报告与逐张局部蒙版操作清单 |
 
 报告缩略图来自输入预览，最终效果请在 Lightroom 的代表照虚拟副本中检查。局部蒙版的选区名称、多人画面及检测失败时的处理见 [局部精修](docs/local-masks.md)。
+
+校验会逐张核对方案与清单中的原片及预览完整路径。如果限幅会反转调整方向或超过原定改动幅度，该滑块会沿用原值并列入复核。例如原曝光为 +1.20 EV、拟提到 +1.30 EV 时，报告会注明跳过，虚拟副本继承 +1.20 EV。旧清单缺少滑块原值时，报告显示「未记录」。
+
+只改 Photoshop 建议、局部建议或审阅备注时，编辑 `ai-edit-plan.json` 并重新运行 `validate` 即可更新报告。两份 Lightroom CSV 和已经审过的代表照可继续使用。更改实际写入的显影目标、原片基线、分组或代表照时，需要按新版本打样。升级旧批次时，请在原来的输出目录校验，以便核对并沿用已审的 CSV。
 
 ## 单独运行 Python
 

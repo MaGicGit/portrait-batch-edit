@@ -1,7 +1,9 @@
+import base64
 import csv
 import hashlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from itertools import count
@@ -10,7 +12,7 @@ from unittest.mock import patch
 
 from PIL import Image
 from portrait_edit.lightroom_export import export_lightroom
-from portrait_edit.plan import BOUNDS, validate_and_export
+from portrait_edit.plan import BOUNDS, CSV_FIELDS, validate_and_export
 from portrait_edit.scanner import scan_lightroom_manifest
 
 try:
@@ -29,6 +31,9 @@ class LightroomWorkflow(unittest.TestCase):
         self.job = Path(temp.name)
         self.lua = LuaRuntime(unpack_returned_tuples=True)
         self.g = self.lua.globals()
+        self.g.WIN_ENV = os.name == "nt"
+        self.g.encodeHexAsBase64 = lambda value: base64.b64encode(bytes.fromhex(value)).decode("ascii")
+        self.g.fileSize = lambda path: Path(path).stat().st_size if Path(path).is_file() else None
         self.g.package.path = str(PLUGIN / "?.lua")
         self.g.md5 = lambda s: hashlib.md5(s.encode()).hexdigest()
         self.g.leaf = lambda p: Path(p).name
@@ -200,6 +205,63 @@ class LightroomWorkflow(unittest.TestCase):
         self.g.settings(1, True).Texture = 7
         self.assertIn("手动修改", self.apply("apply"))
         self.assertEqual(self.counts(), [1, 0, 1])
+
+    def test_notes_preserve_a_pre_upgrade_preview_and_a_new_target_requires_approval(self):
+        out = self.job / "output"
+        normalized = out / "normalized-plan.json"
+        old = json.loads(normalized.read_text("utf-8"))
+        for key in ("develop_revision", "review_revision"):
+            del old[key]
+        for photo in old["photos"]:
+            for key in ("setting_changes", "captured_at", "manifest_order"):
+                del photo[key]
+        old["photos"].reverse()  # Historic CSV order and number formatting must survive migration.
+        old_text = json.dumps(old, ensure_ascii=False, sort_keys=True, indent=2)
+        normalized.write_text(old_text, encoding="utf-8")
+        legacy = hashlib.sha256(old_text.encode("utf-8")).hexdigest()
+        paths = [out / "preview-plan.csv", out / "apply-plan.csv"]
+        for path in paths:
+            with path.open("w", newline="", encoding="utf-8-sig") as file:
+                writer = csv.DictWriter(file, fieldnames=CSV_FIELDS)
+                writer.writeheader()
+                for photo in old["photos"]:
+                    if path == paths[0] and not photo["preview"]:
+                        continue
+                    row = {k: photo[k] for k in ("source_path", "uuid", "catalog_id", "develop_stamp", "style_group")}
+                    writer.writerow({**row, "revision": legacy, "representative": int(photo["preview"]),
+                                     **photo["global_settings"]})
+        historic = [p.read_bytes() for p in paths]
+        self.assertFalse(self.apply("preview"))
+        self.assertEqual(self.counts(), [1, 0, 1])
+        for note in ("检查肤色", "保留肤色"):
+            self.plan["photos"][0]["notes"] = note
+            self.compile_plan()
+            self.assertEqual([p.read_bytes() for p in paths], historic)
+            self.assertEqual(json.loads(normalized.read_text("utf-8"))["legacy_csv_revision"], legacy)
+            self.assertFalse(self.apply("apply"))
+            self.assertEqual(self.counts(), [1, 1, 1])
+        self.plan["photos"][1]["global_settings"]["Exposure2012"] = 0.75
+        self.compile_plan()
+        self.assertNotIn("legacy_csv_revision", json.loads(normalized.read_text("utf-8")))
+        self.assertIn("代表照", self.apply("apply"))
+        self.assertEqual(self.counts(), [1, 1, 1])
+
+    def test_unicode_folder_writes_exact_binary_and_protects_existing_files(self):
+        self.g.tempDir = str(self.job / "中文临时目录")
+        Path(self.g.tempDir).mkdir()
+        out = self.job / "人像 & 试片 %一%"
+        payload = bytes(range(256)) * 300
+        self.g.jpegBytes = payload
+        manifest = self.request_export(workdir=out)
+        with manifest.open(encoding="utf-8", newline="") as file:
+            rows = list(csv.DictReader(file))
+        self.assertEqual(len(rows), 3)
+        for row in rows:
+            self.assertEqual(Path(row["preview_path"]).read_bytes(), payload)
+        self.g.existing = rows[0]["preview_path"]
+        ok, _ = self.lua.execute('return pcall(require("PreviewExport").writeNew, existing, "other")')
+        self.assertFalse(ok)
+        self.assertEqual(Path(self.g.existing).read_bytes(), payload)
 
     def test_bounds_and_mismatched_csv(self):
         bounds = self.lua.eval('require("Bounds")')

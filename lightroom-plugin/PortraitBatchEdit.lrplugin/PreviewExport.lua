@@ -5,22 +5,11 @@ local LrPathUtils = import "LrPathUtils"
 local LrDate = import "LrDate"
 local Csv = require "Csv"
 local Develop = require "Develop"
+local withNewFiles = require "NewFiles"
 local PreviewExport = {}
 
 function PreviewExport.writeNew(path, data)
-    assert(not LrFileUtils.exists(path), "文件已存在，请选择新的工作目录 " .. path)
-    local temp = path
-    -- Lua's io.open on Windows may misinterpret UTF-8 directory names.
-    if WIN_ENV and path:find("[\128-\255]") then
-        temp = LrFileUtils.chooseUniqueFileName(LrPathUtils.child(
-            LrPathUtils.getStandardFilePath("temp"), "portrait-" .. Develop.digest(path) .. ".tmp"))
-    end
-    local f, err = io.open(temp, "wb")
-    assert(f, tostring(err) .. " " .. temp)
-    local ok, why = f:write(data)
-    local closed, reason = f:close()
-    assert(ok and closed, why or reason or "写入失败")
-    if temp ~= path then assert(LrFileUtils.move(temp, path), "写入失败 " .. path) end
+    withNewFiles(function(write) write(path, data) end)
 end
 
 local function thumbnail(photo, progress)
@@ -61,7 +50,7 @@ function PreviewExport.photos(catalog, sourceFolder)
     return photos
 end
 
-function PreviewExport.write(context, catalog, photos, root, runningRequest)
+local function writePreviews(context, catalog, photos, root, runningRequest, write)
     local previewDir = LrPathUtils.child(root, "previews")
     local manifest = LrPathUtils.child(root, "lightroom-manifest.csv")
     assert(not LrFileUtils.exists(manifest) and not LrFileUtils.exists(previewDir),
@@ -93,7 +82,7 @@ function PreviewExport.write(context, catalog, photos, root, runningRequest)
         local uuid = assert(photo:getRawMetadata("uuid"))
         assert(uuid:match("^[%w%-_]+$"), "无效照片 UUID")
         local preview = LrPathUtils.child(previewDir, "photo_" .. uuid .. ".jpg")
-        PreviewExport.writeNew(preview, data)
+        write(preview, data)
         local source = photo:getRawMetadata("path")
         local values = {photo.localIdentifier, uuid, source, LrPathUtils.leafName(source), preview,
                         photo:getRawMetadata("width") or "", photo:getRawMetadata("height") or "",
@@ -108,9 +97,18 @@ function PreviewExport.write(context, catalog, photos, root, runningRequest)
     end
     if canceled() then return end
     local temp = LrPathUtils.child(root, "lightroom-manifest.tmp")
-    PreviewExport.writeNew(temp, table.concat(lines, "\r\n") .. "\r\n")
-    assert(LrFileUtils.move(temp, manifest), "发布清单失败")
+    write(temp, table.concat(lines, "\r\n") .. "\r\n")
     progress:done()
+    return temp
+end
+
+function PreviewExport.write(context, catalog, photos, root, runningRequest)
+    local temp = withNewFiles(function(write)
+        return writePreviews(context, catalog, photos, root, runningRequest, write)
+    end)
+    if not temp or (runningRequest and not LrFileUtils.exists(runningRequest)) then return end
+    local manifest = LrPathUtils.child(root, "lightroom-manifest.csv")
+    assert(LrFileUtils.move(temp, manifest), "发布清单失败")
     return manifest
 end
 

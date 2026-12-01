@@ -54,7 +54,10 @@ def main() -> None:
         for path in make_contact_sheets(args.manifest, args.out, args.batch_size, args.columns):
             print(path)
     elif args.command == "validate":
-        outputs = validate_and_export(args.manifest, args.plan, args.out)
+        try:
+            outputs = validate_and_export(args.manifest, args.plan, args.out)
+        except (OSError, ValueError) as exc:
+            parser.exit(1, f"方案校验或发布失败\n{exc}\n")
         for name, path in outputs.items():
             print(f"{name}: {path}")
     elif args.command == "report":
