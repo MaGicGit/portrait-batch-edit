@@ -28,19 +28,20 @@ description: 从提示词自动导出 Lightroom Classic 当前选区或已导入
 
 ## 看图与写方案
 
-打开索引中的每张联系表，按主光方向、光质、环境色和背景分组。读[修图手册的场景与部位索引](references/editing-policy.md)，依画面进入 Varis 或 Kelby 的对应案例。再打开每张照片的预览，比较受光侧与背光侧、脸与颈、人物与背景，决定哪一处最影响这张人像，或哪些特征值得保留。插件向 Lightroom 请求 2048 × 2048 的 JPEG 预览。若放大后仍看不清毛孔、微血丝或单根发丝，在备注中指出需要用原片 1:1 核对的位置。
+打开索引中的每张联系表，按主光方向、光质、环境色和背景分组。读[修图手册的场景与部位索引](references/editing-policy.md)，依画面进入 Varis 或 Kelby 的对应案例。再打开每张照片的预览，比较受光侧与背光侧、脸与颈、人物与背景，决定哪一处最影响这张人像，或哪些特征值得保留。插件向 Lightroom 请求 2048 × 2048 的 JPEG 预览。判断微小细节时注意预览分辨率，只有能定位到会影响成片的干扰才建议用原片 1:1 复核。
 
 在 `$job\ai-edit-plan.json` 写入 v1.0 方案。项目内 `examples/ai-edit-plan.example.json` 有完整样例，`python/portrait_edit/edit-plan.schema.json` 定义结构，`python/portrait_edit/develop-settings.json` 给出支持的滑块及范围。
 
 - 每组给出 `id`、`style_name`、`rationale`，说明选择该风格的画面依据。逐张使用清单中的完整 `source_path` 和 `preview_path`，覆盖全部照片。每组标记一张 `preview: true`。
 - `global_settings` 填 Lightroom 滑块的**最终绝对值**。从 `current_settings` 出发，例如当前曝光 +0.40 EV，想提亮 0.15 EV，应写 0.55。只写确实需要改动且原片支持的键。无须改动时可写 `{}`。渲染成片使用增量型白平衡滑块的最终读数，RAW 按清单记录的色温与色调读数判断。旧清单缺基线时，已有显影的照片宜重新导出。
-- `notes` 第一行写该片首要问题或保留理由。后续行记录人工复核的位置和原因，包括需要 Photoshop 仿制、修补或重建纹理的细节。用 `confidence` 反映可见证据。
+- `notes` 第一行写该片首要问题或保留理由。后续行可记录显影时需要复核的位置和原因。用 `confidence` 反映可见证据。
 - 逐张检查 `facial_skin`、`iris_pupil`、`hair`、`background`，需要时用 `subject` 定位眼窝或其他主体部位。把 `local_adjustments` 按对成片的影响排列。新建议用 `location` 定位人物及画面方位，`observation` 写可见迹象和参照，`instruction` 写操作顺序与需要避开的边界，`stop_when` 写回看原图时可判断的停手条件。状态为 `proposed_not_applied`。已有良好质感或区域不可见时，说明保留或跳过的理由，`settings` 用 `{}`。有可判断的数值时才填写相应的局部滑块。
+- 每张新方案填写 `photoshop_review`，已评估且无候选事项时填 `[]`。以用户指定的交付尺寸或整图判断干扰，候选可来自任意照片。明确需要仿制、修补或重建纹理时，`decision` 填 `retouch`。可见干扰但需核实原片时填 `check_original`，写明在哪种情况下值得动手。每项用 `location`、`observation`、`instruction`、`stop_when` 写清位置、可见依据、操作和停手条件。曝光、肤色和局部明暗调整沿用 Lightroom 方案。
 - 跨光线组分别决定风格，同组根据每张曝光、肤色与背景微调。省略不确定的全局参数，保留个体肤色、皮肤纹理和场景氛围。
 
 ## 审阅与应用
 
-运行 `& $pythonBin -m portrait_edit.cli validate --manifest "$job\manifest.json" --plan "$job\ai-edit-plan.json" --out "$job\output"`。使用 `normalized-plan.json` 和 `report.html` 核对代表照、限幅和局部建议。输出可点击的报告路径、照片数、分组数及主要复核点。
+运行 `& $pythonBin -m portrait_edit.cli validate --manifest "$job\manifest.json" --plan "$job\ai-edit-plan.json" --out "$job\output"`。使用 `normalized-plan.json` 和 `report.html` 核对代表照、限幅和局部建议。输出可点击的报告路径、照片数、分组数及主要复核点。报告总览下的「Photoshop 精修候选」供摄影师审完 Lightroom 效果后挑片，点文件名可跳到该片的显影方案。
 
 在 Lightroom 的 `Apply Plan to Virtual Copies` 菜单先选择 `preview-plan.csv`，经用户确认创建每组代表照。用户检查实际虚拟副本并明确认可本版效果后，再选择同目录的 `apply-plan.csv` 并确认。若修改了方案或手调了代表照，请把调整写回 JSON，重新生成并审阅。取消或中断后使用同一份 CSV 续做。
 

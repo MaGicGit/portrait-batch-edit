@@ -1,5 +1,6 @@
 import csv
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,11 @@ from PIL import Image
 from portrait_edit.contact_sheets import make_contact_sheets
 from portrait_edit.plan import validate_and_export
 from portrait_edit.scanner import scan_lightroom_manifest
+
+
+def photoshop_item(decision="retouch"):
+    return dict(decision=decision, location="画面左侧 <眼角>", observation="有飞发穿过外眼角",
+                instruction="沿发丝分段修补 & 保护眼睑边缘", stop_when="全脸回看时眼睑边缘连续")
 
 
 class WorkflowTests(unittest.TestCase):
@@ -117,6 +123,79 @@ class WorkflowTests(unittest.TestCase):
                     self.export()
                 del local[key]
 
+    def test_photoshop_candidates_link_to_matching_details_in_plan_order(self):
+        photos = self.data["photos"]
+        photos.reverse()  # Plan order now differs from the grouped detail cards.
+        photos[0]["photoshop_review"] = [photoshop_item("check_original"), photoshop_item()]
+        photos[1]["photoshop_review"] = []
+        photos[2]["photoshop_review"] = [photoshop_item()]
+        report = self.export()["report"].read_text("utf-8")
+        candidates = report.split("Photoshop 精修候选 · 2 张</h2>", 1)[1].split("</section>", 1)[0]
+        cards = re.findall(r'<article>(.*?)</article>', candidates, re.S)
+        self.assertEqual(len(cards), 2)
+        for card, photo in zip(cards, (photos[0], photos[2])):
+            source = photo["source_path"]
+            self.assertIn(source, card)
+            self.assertIn(Path(photo["preview_path"]).as_uri(), card)
+            anchor = re.search(r'<a href="#([^"]+)">中文,人像\.ARW</a>', card).group(1)
+            detail = report.split(f'<article id="{anchor}">', 1)[1].split("</article>", 1)[0]
+            self.assertIn(source, detail)
+        self.assertNotIn(photos[1]["source_path"], candidates)
+        self.assertLess(cards[0].index("先看原片 1:1"), cards[0].index("建议精修"))
+        for part in ("画面左侧 &lt;眼角&gt;", "有飞发穿过外眼角", "分段修补 &amp; 保护", "眼睑边缘连续"):
+            self.assertIn(part, cards[0])
+        self.assertEqual(report, self.export()["report"].read_text("utf-8"))
+
+    def test_photoshop_assessment_coverage_and_legacy_notes(self):
+        photos = self.data["photos"]
+        photos[2]["notes"] = "Photoshop 人工复核 <旧备注>"
+        report = self.export()["report"].read_text("utf-8")
+        self.assertNotIn("Photoshop 精修候选", report)
+        self.assertIn("Photoshop 人工复核 &lt;旧备注&gt;", report)
+        photos[0]["photoshop_review"] = []
+        partial = self.export()["report"].read_text("utf-8")
+        self.assertIn("Photoshop 精修候选 · 0 张", partial)
+        self.assertIn("2 张照片尚无结构化评估", partial)
+        self.assertNotIn("本批已评估", partial)
+        for photo in photos:
+            photo["photoshop_review"] = []
+        complete = self.export()["report"].read_text("utf-8")
+        self.assertIn("本批已评估，暂无 Photoshop 精修建议", complete)
+        self.assertNotIn("尚无结构化评估", complete)
+
+    def test_photoshop_review_only_changes_lightroom_revision(self):
+        def read_application_rows(files):
+            rows = {}
+            for key in ("preview_csv", "apply_csv"):
+                with files[key].open(encoding="utf-8-sig", newline="") as stream:
+                    rows[key] = list(csv.DictReader(stream))
+            return rows
+
+        before = self.export()
+        original = read_application_rows(before)
+        local_csv = before["local_adjustments"].read_bytes()
+        reviews = [photoshop_item()]
+        self.data["photos"][1]["photoshop_review"] = reviews
+        after = self.export()
+        updated = read_application_rows(after)
+        for key in original:
+            self.assertNotEqual([row.pop("revision") for row in original[key]],
+                                [row.pop("revision") for row in updated[key]])
+        self.assertEqual(original, updated)
+        self.assertEqual(local_csv, after["local_adjustments"].read_bytes())
+        normalized = json.loads(after["normalized_plan"].read_text("utf-8"))
+        self.assertEqual(reviews, normalized["photos"][1]["photoshop_review"])
+
+    def test_invalid_photoshop_review(self):
+        missing = photoshop_item()
+        del missing["observation"]
+        for invalid in (None, {}, [missing], [photoshop_item("applied")],
+                        [dict(photoshop_item(), instruction="  ")], [dict(photoshop_item(), stop_when=0)]):
+            with self.subTest(invalid=invalid):
+                self.data["photos"][0]["photoshop_review"] = invalid
+                with self.assertRaisesRegex(ValueError, "photoshop_review"):
+                    self.export()
+
     def test_invalid_plans_leave_last_good_outputs_intact(self):
         before = self.export()["apply_csv"].read_bytes()
         original = json.dumps(self.data)
@@ -151,6 +230,7 @@ class WorkflowTests(unittest.TestCase):
                                     cwd=self.job, capture_output=True, encoding="utf-8")
             self.assertEqual(result.returncode, 0, result.stderr)
 
+        self.data["photos"][1]["photoshop_review"] = [photoshop_item()]
         self.plan.write_text(json.dumps(self.data), "utf-8")
         inputs = {p: p.read_bytes() for p in self.job.glob("*.jpg")}
         run("scan", "--input", ".", "--workdir", "scanned")

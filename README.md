@@ -32,7 +32,7 @@
 
    按文件夹处理时，可把第一句换成「处理 Lightroom 已导入的原片目录 `D:\照片\秋日人像`，包含子目录」。默认工作目录为 `%USERPROFILE%\PortraitBatchEdit\jobs\session-001`，每批自动取下一个可用编号。也可以在提示词中写「工作目录用 `D:\LrAI\session-001`」。给出已有的 Lightroom 导出清单时会直接从该批次继续。
 
-4. 打开 `output\report.html` 审阅分组与参数。在 Lightroom 运行 `Portrait Batch Edit - Apply Plan to Virtual Copies`，选择 `output\preview-plan.csv` 并确认。每组会生成一张名为 `AI Retouch …` 的代表照虚拟副本。在「修改照片」中与原片对照，特别检查肤色、高光和背景。
+4. 打开 `output\report.html` 审阅分组与参数。报告内的「Photoshop 精修候选」按照片列出处理位置和停手条件，可在看过 Lightroom 效果后据此挑片。在 Lightroom 运行 `Portrait Batch Edit - Apply Plan to Virtual Copies`，选择 `output\preview-plan.csv` 并确认。每组会生成一张名为 `AI Retouch …` 的代表照虚拟副本。在「修改照片」中与原片对照，特别检查肤色、高光和背景。
 5. 满意后运行同一个菜单，选择同一目录的 `apply-plan.csv`，点击「确认并批量应用」。代表照计入最终数量，只为其余照片续做副本。要修改风格时，让 Codex 更新 JSON 再次运行校验，新版方案需要重新预览。
 
 ## 产物

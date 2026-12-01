@@ -1,6 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Portrait Batch Edit Plan",
+  "$defs": {
+    "reviewText": { "type": "string", "pattern": "\\S" }
+  },
   "type": "object",
   "required": [
     "schema_version",
@@ -127,6 +130,21 @@
                 }
               },
               "additionalProperties": true
+            }
+          },
+          "photoshop_review": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["decision", "location", "observation", "instruction", "stop_when"],
+              "properties": {
+                "decision": { "enum": ["retouch", "check_original"] },
+                "location": { "$ref": "#/$defs/reviewText" },
+                "observation": { "$ref": "#/$defs/reviewText" },
+                "instruction": { "$ref": "#/$defs/reviewText" },
+                "stop_when": { "$ref": "#/$defs/reviewText" }
+              },
+              "additionalProperties": false
             }
           },
           "notes": {

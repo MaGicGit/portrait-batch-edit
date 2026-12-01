@@ -18,7 +18,16 @@
       "score": 92,
       "confidence": 0.88,
       "preview": true,
-      "notes": "第一眼被额头中央的一小块油光吸引，先收亮斑，保留两侧弧形渐变。\n同组对照中，头发、深色衣领和门廊暗部都略显压实。假定当前 Blacks2012 为 -10，本张将最终值写为 -6。\n人工复核：用原片 1:1 检查亮斑中心的纹理。若原始显影没有可恢复的细节，需要修补时在 Photoshop 从额头相邻同光皮肤取样。",
+      "notes": "第一眼被额头中央的一小块油光吸引，先收亮斑，保留两侧弧形渐变。\n同组对照中，头发、深色衣领和门廊暗部都略显压实。假定当前 Blacks2012 为 -10，本张将最终值写为 -6。",
+      "photoshop_review": [
+        {
+          "decision": "check_original",
+          "location": "额头中央，眉心上方的亮斑",
+          "observation": "亮斑比同侧皮肤亮，预览里看不清中心纹理。",
+          "instruction": "在 Lightroom 收高光后用原片 1:1 检查。若纹理连续，保留现状。若亮斑仍抢眼且纹理确已缺失，在 Photoshop 从相邻同光皮肤取样，仅修补亮斑中心。",
+          "stop_when": "缩回全脸时亮斑融入周围皮肤，额头仍有自然的弧光。"
+        }
+      ],
       "global_settings": {
         "Blacks2012": -6
       },
@@ -72,6 +81,7 @@
       "score": 90,
       "confidence": 0.84,
       "preview": false,
+      "photoshop_review": [],
       "notes": "转头后，画面右侧眼窝连同上下眼睑落在眉骨阴影里，优先恢复眼睑分界。\n额头到颧骨的连续反光交代了脸形，保留这段亮面。",
       "global_settings": {},
       "local_adjustments": [

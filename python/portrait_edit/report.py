@@ -9,6 +9,13 @@ def _escape(value):
     return html.escape(str(value))
 
 
+def _thumbnail(preview: str | None) -> str:
+    if not preview or not Path(preview).is_file():
+        return ""
+    url = _escape(Path(preview).resolve().as_uri())
+    return f'<a href="{url}"><img src="{url}" loading="lazy" alt="输入预览"></a>'
+
+
 def _photo_notes(notes: str) -> str:
     lines = notes.strip().splitlines()
     if not lines:
@@ -20,13 +27,47 @@ def _photo_notes(notes: str) -> str:
     return result
 
 
-def _local_proposal(local: dict, target_name: str) -> str:
-    sliders = " · ".join(f"{k} {v}" for k, v in local.get("settings", {}).items())
-    fields = (("位置", local.get("location")), ("观察依据", local.get("observation")),
-              ("操作", local["instruction"]), ("建议滑块", sliders), ("停手条件", local.get("stop_when")))
+def _proposal(title: str, fields) -> str:
     details = "".join(f'<dt>{label}</dt><dd class="multiline">{_escape(value)}</dd>'
                       for label, value in fields if value and value.strip())
-    return f'<li><b>{_escape(target_name)}</b><dl>{details}</dl></li>'
+    return f'<li><b>{_escape(title)}</b><dl>{details}</dl></li>'
+
+
+def _local_proposal(local: dict, target_name: str) -> str:
+    sliders = " · ".join(f"{k} {v}" for k, v in local.get("settings", {}).items())
+    return _proposal(target_name, (("位置", local.get("location")), ("观察依据", local.get("observation")),
+                                   ("操作", local["instruction"]), ("建议滑块", sliders),
+                                   ("停手条件", local.get("stop_when"))))
+
+
+def _photoshop_section(photos: list[dict]) -> str:
+    missing = sum("photoshop_review" not in photo for photo in photos)
+    if missing == len(photos):
+        return ""
+
+    decisions = {"retouch": "建议精修", "check_original": "先看原片 1:1"}
+    cards = []
+    for index, photo in enumerate(photos, start=1):
+        reviews = photo.get("photoshop_review")
+        if not reviews:
+            continue
+        source = photo["source_path"]
+        suggestions = []
+        for review in reviews:
+            fields = (("位置", review["location"]), ("观察依据", review["observation"]),
+                      ("操作", review["instruction"]), ("停手条件", review["stop_when"]))
+            suggestions.append(_proposal(decisions[review["decision"]], fields))
+        cards.append(f'<article>{_thumbnail(photo.get("preview_path"))}<div>'
+                     f'<h3><a href="#photo-{index}">{_escape(Path(source).name)}</a></h3>'
+                     f'<small>{_escape(source)}</small><ol>{"".join(suggestions)}</ol></div></article>')
+
+    summary = ""
+    if missing:
+        summary = f"<p>还有 {missing} 张照片尚无结构化评估。</p>"
+    elif not cards:
+        summary = "<p>本批已评估，暂无 Photoshop 精修建议。</p>"
+    return (f'<section><h2>Photoshop 精修候选 · {len(cards)} 张</h2>{summary}'
+            f'{"".join(cards)}</section>')
 
 
 def write_report(plan_path: str | Path, output_path: str | Path) -> Path:
@@ -37,22 +78,18 @@ def write_report(plan_path: str | Path, output_path: str | Path) -> Path:
     sections = []
     for group_id, group in groups.items():
         cards = []
-        for item in plan["photos"]:
+        for index, item in enumerate(plan["photos"], start=1):
             if item["style_group"] != group_id:
                 continue
             source = item["source_path"]
-            preview = item.get("preview_path")
-            thumb = ""
-            if preview and Path(preview).is_file():
-                url = _escape(Path(preview).resolve().as_uri())
-                thumb = f'<a href="{url}"><img src="{url}" loading="lazy" alt="输入预览"></a>'
+            thumb = _thumbnail(item.get("preview_path"))
             settings = " · ".join(f"{_escape(k)} {_escape(v)}" for k, v in item["global_settings"].items())
             proposals = []
             for local in item.get("local_adjustments", []):
                 proposals.append(_local_proposal(local, targets.get(local["target"], local["target"])))
             mark = " · 代表照" if item.get("preview") else ""
             review = f'<ol>{"".join(proposals)}</ol>' if proposals else '<p>无局部调整建议</p>'
-            cards.append(f'<article>{thumb}<div><h3>{_escape(Path(source).name)}{mark}</h3>'
+            cards.append(f'<article id="photo-{index}">{thumb}<div><h3>{_escape(Path(source).name)}{mark}</h3>'
                          f'<small>{_escape(source)}</small><p>评分 {_escape(item.get("score", "—"))} · '
                          f'置信度 {_escape(item.get("confidence", "—"))}</p>'
                          f'{_photo_notes(item.get("notes", ""))}<h4>全局显影目标值</h4>'
@@ -72,6 +109,7 @@ dd{{display:inline;margin-left:0.6em}} dd::after{{content:"";display:block}} .mu
 small{{color:#575e58}} @media(max-width:600px){{article{{display:block}}}}
 </style></head><body><h1>人像修图审阅</h1><p>{_escape(plan.get("global_style_summary", ""))}</p>
 <p>{len(plan["photos"])} 张照片 · {len(groups)} 个风格组。缩略图显示输入画面，请在 Lightroom 虚拟副本中检查显影效果。局部建议待人工逐项复核。</p>
+{_photoshop_section(plan["photos"])}
 {("<h2>已限制到允许范围的参数</h2><ul>" + warnings + "</ul>") if warnings else ""}
 {"".join(sections)}</body></html>"""
     out = Path(output_path)
