@@ -7,22 +7,51 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+_ICONS = {
+    "flag": "M5 21V4q3-2 7 0t7 0v10q-3 2-7 0t-7 0",
+    "photos": "M4 5h16v12H4z M7 21h10 M4 14l5-5 5 5 2-2 4 4",
+    "warning": "M12 3 1.5 21h21z M12 10v4 M12 17v.1",
+    "brush": "M10 14 19 3a1.5 1.5 0 0 1 2 2L10 16 M11 17c0 4-5 4-9 4 4-2 1-8 6-8a4 4 0 0 1 3 4Z",
+    "expand": "M4 10V4h6 M14 4h6v6 M20 14v6h-6 M10 20H4v-6",
+    "up": "M5 11l7-7 7 7 M12 4v16",
+}
+
+
+def _icon(name: str) -> str:
+    return (f'<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" '
+            f'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+            f'<path d="{_ICONS[name]}"/></svg>')
+
+
 def _escape(value):
     return html.escape(str(value))
 
 
-def _thumbnail(preview: str | None) -> str:
+def _thumbnail(photo: dict, *, caption: bool = False) -> str:
+    preview = photo.get("preview_path")
     if not preview or not Path(preview).is_file():
-        return ""
+        message = f'<span class="frame missing">{_icon("photos")}未找到输入预览</span>'
+        if caption and preview:
+            message += f'<figcaption>请检查预览路径 <bdi>{_escape(preview)}</bdi></figcaption>'
+        return message
     url = _escape(Path(preview).resolve().as_uri())
-    return f'<a href="{url}"><img src="{url}" loading="lazy" alt="输入预览"></a>'
+    name = _escape(Path(photo["source_path"]).name)
+    image = (f'<a class="frame" href="{url}" title="放大查看输入预览">'
+             f'<img src="{url}" loading="lazy" alt="{name} 的输入预览"></a>')
+    if caption:
+        image += f'<figcaption>输入预览<a href="{url}">{_icon("expand")}打开大图</a></figcaption>'
+    return image
+
+
+def _representative(photo: dict) -> str:
+    return f'<span class="representative">{_icon("flag")}代表照</span>' if photo.get("preview") else ""
 
 
 def _photo_notes(notes: str) -> str:
     lines = notes.strip().splitlines()
     if not lines:
         return ""
-    result = f'<h4>首要判断</h4><p>{_escape(lines[0])}</p>'
+    result = f'<div class="judgment"><h4>首要判断</h4><p>{_escape(lines[0])}</p></div>'
     if len(lines) > 1:
         rest = "\n".join(lines[1:])
         result += f'<h4>备注与人工复核</h4><p class="multiline">{_escape(rest)}</p>'
@@ -38,16 +67,22 @@ def _number(value, signed=False):
 def _settings_table(photo):
     changes = photo.get("setting_changes")
     if not changes:
-        settings = " · ".join(f"{_escape(k)} {_escape(v)}" for k, v in photo["global_settings"].items())
-        return f'<p>{settings or "沿用当前全局设置"}</p>'
+        settings = "".join(f'<span>{_escape(k)} <b>{_escape(v)}</b></span>'
+                           for k, v in photo["global_settings"].items())
+        return f'<p class="settings">{settings or "沿用当前全局设置"}</p>'
     labels = {"planned": "按方案", "clamped": "已限幅", "skipped": "跳过，沿用原值"}
+    columns = ("当前值", "方案目标", "最终值", "变化量")
     rows = []
     for key, change in changes.items():
-        values = [_escape(key), _number(change["current"]), _number(change["requested"]),
-                  _number(change["final"]), _number(change["delta"], signed=True), labels[change["status"]]]
-        rows.append("<tr>" + "".join(f"<td>{v}</td>" for v in values) + "</tr>")
-    head = "".join(f'<th scope="col">{s}</th>' for s in ("滑块", "当前值", "方案目标", "最终值", "变化量", "处理"))
-    return f'<div class="table-scroll"><table><thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
+        values = (_number(change["current"]), _number(change["requested"]),
+                  _number(change["final"]), _number(change["delta"], signed=True))
+        cells = "".join(f'<td data-label="{label}">{v}</td>' for label, v in zip(columns, values))
+        status = change["status"]
+        attention = ' class="attention"' if status != "planned" else ""
+        rows.append(f'<tr{attention}><th scope="row">{_escape(key)}</th>{cells}<td>{labels[status]}</td></tr>')
+    head = "".join(f'<th scope="col">{s}</th>' for s in ("滑块", *columns, "处理"))
+    return (f'<div class="table-scroll" role="region" aria-label="滑块对照" tabindex="0">'
+            f'<table><thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
 
 
 def _capture_time(value):
@@ -91,10 +126,10 @@ def _sequence(members):
         folder = f'<small>{_escape(path.parent)}</small>' if filenames[path.name.casefold()] > 1 else ""
         stamp = dt.isoformat(sep=" ") if dt else "拍摄时间未记录"
         marks = "".join(f'<span class="flag">{flag}</span>' for flag in flags)
-        tiles.append(f'<figure>{_thumbnail(photo.get("preview_path"))}<figcaption>'
-                     f'<a href="#photo-{index}" title="{source}">{_escape(path.name)}</a>'
+        tiles.append(f'<figure>{_thumbnail(photo)}<figcaption>'
+                     f'<a href="#photo-{index}" title="{source}">{_escape(path.name)}</a>{_representative(photo)}'
                      f'{folder}<small>{_escape(stamp)}</small>{marks}</figcaption></figure>')
-    return ('<h3>同组连拍对照</h3><div class="sequence" role="region" aria-label="同组连拍对照" tabindex="0">'
+    return ('<div class="sequence" role="region" aria-label="同组连拍对照" tabindex="0">'
             + "".join(tiles) + "</div>")
 
 
@@ -128,7 +163,7 @@ def _photoshop_section(photos: list[dict]) -> str:
             fields = (("位置", review["location"]), ("观察依据", review["observation"]),
                       ("操作", review["instruction"]), ("停手条件", review["stop_when"]))
             suggestions.append(_proposal(decisions[review["decision"]], fields))
-        cards.append(f'<article>{_thumbnail(photo.get("preview_path"))}<div>'
+        cards.append(f'<article>{_thumbnail(photo)}<div>'
                      f'<h3><a href="#photo-{index}">{_escape(Path(source).name)}</a></h3>'
                      f'<small>{_escape(source)}</small><ol>{"".join(suggestions)}</ol></div></article>')
 
@@ -137,63 +172,135 @@ def _photoshop_section(photos: list[dict]) -> str:
         summary = f"<p>还有 {missing} 张照片尚无结构化评估。</p>"
     elif not cards:
         summary = "<p>本批已评估，暂无 Photoshop 精修建议。</p>"
-    return (f'<section><h2>Photoshop 精修候选 · {len(cards)} 张</h2>{summary}'
+    return (f'<section class="retouch wrap" id="retouch"><h2>Photoshop 精修候选 · {len(cards)} 张</h2>{summary}'
             f'{"".join(cards)}</section>')
+
+
+def _photo_detail(index: int, photo: dict, group_anchor: str) -> str:
+    targets = {"facial_skin": "面部皮肤", "iris_pupil": "虹膜和瞳孔",
+               "hair": "头发", "background": "背景", "subject": "主体"}
+    proposals = "".join(_local_proposal(local, targets.get(local["target"], local["target"]))
+                        for local in photo.get("local_adjustments", []))
+    review = f'<ol>{proposals}</ol>' if proposals else '<p>无局部调整建议</p>'
+    manual = '<span>待人工复核</span>' if proposals else ""
+    source = photo["source_path"]
+    return f"""<article id="photo-{index}">
+<figure class="proof">{_thumbnail(photo, caption=True)}</figure>
+<div>
+<div class="identity">
+<h3>{_escape(Path(source).name)}</h3>{_representative(photo)}
+<div class="rating">评分 <b>{_escape(photo.get("score", "—"))}</b>
+置信度 <b>{_escape(photo.get("confidence", "—"))}</b></div>
+</div>
+<small class="path">{_escape(source)}</small>
+{_photo_notes(photo.get("notes", ""))}
+<h4>全局显影目标值</h4>
+{_settings_table(photo)}
+<h4>局部精修建议{manual}</h4>
+{review}
+<a class="back" href="#{group_anchor}">{_icon("up")}返回本组</a>
+</div>
+</article>"""
+
+
+def _group_section(number: int, group: dict, members: list) -> str:
+    anchor = f"group-{number}"
+    sequence = _sequence(members)
+    label = f'同组连拍对照<span>{len(members)} 张输入预览</span>' if sequence else "单张审阅"
+    lighting = f'<p>{_escape(group["lighting"])}</p>' if group.get("lighting") else ""
+    jump = ""
+    if sequence:
+        representative = next((i for i, photo in members if photo.get("preview")), None)
+        title = f'{_icon("flag")}查看代表照' if representative else "逐张审阅"
+        jump = f'<a class="jump" href="#photo-{representative or members[0][0]}">{title}</a>'
+    details = "".join(_photo_detail(i, photo, anchor) for i, photo in members)
+    return f"""<section id="{anchor}">
+<div class="contact">
+<div class="wrap sheet">
+<div class="direction">
+<h2>{_escape(group["style_name"])}</h2>
+<div class="count">{_icon("photos")}{label}</div>
+<div class="description">{lighting}<p>{_escape(group["rationale"])}</p></div>
+{jump}
+</div>
+{sequence}
+</div>
+</div>
+<div class="wrap shots">{details}</div>
+</section>"""
+
+
+def _header(plan: dict, groups: dict, has_retouch: bool) -> str:
+    photos = plan["photos"]
+    links = []
+    if has_retouch:
+        count = sum(bool(photo.get("photoshop_review")) for photo in photos)
+        links.append(f'<a href="#retouch">{_icon("brush")}Photoshop 候选 <b>{count} 张</b></a>')
+    if plan.get("warnings"):
+        links.append(f'<a href="#warnings">{_icon("warning")}限幅复核 <b>{len(plan["warnings"])} 项</b></a>')
+    review = f'<nav aria-label="人工复核">{"".join(links)}</nav>' if links else ""
+    index = ""
+    if len(groups) > 1:
+        names = "".join(f'<a href="#group-{i}">{_escape(group["style_name"])}</a>'
+                        for i, group in enumerate(groups.values(), start=1))
+        index = f'<nav class="index" aria-label="风格组">{names}</nav>'
+    summary = f'<p>{_escape(plan["global_style_summary"])}</p>' if plan.get("global_style_summary") else ""
+    return f"""<header id="top" class="wrap">
+<div class="bar">
+<h1><svg class="aperture" viewBox="0 0 40 40" aria-hidden="true">
+<circle cx="20" cy="20" r="19" fill="currentColor"/>
+<path fill="white" d="M12 20 16 13h8l4 7-4 7h-8z"/>
+<path fill="none" stroke="white" stroke-width="1.6" d="M16 13h22 M24 13l11 19 M28 20 17 39 M24 27H2 M16 27 5 8 M12 20 23 1"/>
+</svg>人像修图审阅</h1>
+<span class="total">{len(photos)} 张照片<span>{len(groups)} 个风格组</span></span>
+{review}
+</div>
+{summary}{index}
+</header>"""
 
 
 def write_report(plan_path: str | Path, output_path: str | Path) -> Path:
     plan = json.loads(Path(plan_path).read_text(encoding="utf-8-sig"))
     groups = {g["id"]: g for g in plan["style_groups"]}
-    targets = {"facial_skin": "面部皮肤", "iris_pupil": "虹膜和瞳孔",
-               "hair": "头发", "background": "背景", "subject": "主体"}
     members = {group_id: [] for group_id in groups}
     for index, photo in enumerate(plan["photos"], start=1):
         members[photo["style_group"]].append((index, photo))
-    sections = []
-    for group_id, group in groups.items():
-        cards = []
-        for index, item in members[group_id]:
-            source = item["source_path"]
-            thumb = _thumbnail(item.get("preview_path"))
-            proposals = []
-            for local in item.get("local_adjustments", []):
-                proposals.append(_local_proposal(local, targets.get(local["target"], local["target"])))
-            mark = " · 代表照" if item.get("preview") else ""
-            review = f'<ol>{"".join(proposals)}</ol>' if proposals else '<p>无局部调整建议</p>'
-            cards.append(f'<article id="photo-{index}">{thumb}<div><h3>{_escape(Path(source).name)}{mark}</h3>'
-                         f'<small>{_escape(source)}</small><p>评分 {_escape(item.get("score", "—"))} · '
-                         f'置信度 {_escape(item.get("confidence", "—"))}</p>'
-                         f'{_photo_notes(item.get("notes", ""))}<h4>全局显影目标值</h4>'
-                         f'{_settings_table(item)}<h4>局部精修建议</h4>'
-                         f'{review}</div></article>')
-        sections.append(f'<section><h2>{_escape(group["style_name"])} · {len(cards)} 张</h2>'
-                        f'<p>{_escape(group["rationale"])}</p>{_sequence(members[group_id])}{"".join(cards)}</section>')
+    sections = "".join(_group_section(i, group, members[group_id])
+                       for i, (group_id, group) in enumerate(groups.items(), start=1))
+    retouch = _photoshop_section(plan["photos"])
     warnings = "".join(f"<li>{_escape(w)}</li>" for w in plan.get("warnings", []))
+    if warnings:
+        warnings = (f'<section id="warnings" class="wrap warnings"><h2>显影限幅与人工复核</h2>'
+                    f'<ul>{warnings}</ul></section>')
     revisions = ""
     if plan.get("develop_revision") and plan.get("review_revision"):
-        revisions = (f'<p><small>显影版本 <code>{_escape(plan["develop_revision"][:12])}</code> · '
-                     f'审阅版本 <code>{_escape(plan["review_revision"][:12])}</code></small></p>')
-    document = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>人像修图审阅</title>
+        revisions = (f'<span>显影版本 {_escape(plan["develop_revision"][:12])}</span>'
+                     f'<span>审阅版本 {_escape(plan["review_revision"][:12])}</span>')
+    css = Path(__file__).with_name("report.css").read_text(encoding="utf-8")
+    document = f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>人像修图审阅</title>
 <style>
-body{{font:16px/1.55 system-ui,sans-serif;background:#faf9f6;color:#272b29;max-width:1050px;margin:auto;padding:24px}}
-article{{display:flex;align-items:flex-start;gap:20px;background:white;border-top:1px solid #c7cfca;padding:18px;overflow-wrap:anywhere}}
-img{{width:145px;max-height:210px;object-fit:contain}} h3,h4,p,ul{{margin:0 0 8px}} h4{{margin-top:12px}}
-ol{{margin:0;padding-left:1.5em}} dl{{margin:4px 0 10px}} dt{{display:inline;font-weight:600}}
-dd{{display:inline;margin-left:0.6em}} dd::after{{content:"";display:block}} .multiline{{white-space:pre-line}}
-small{{color:#575e58}} @media(max-width:600px){{article{{display:block}}}}
-.sequence{{display:flex;gap:12px;overflow-x:auto;padding:4px 0 12px;margin-bottom:12px}}
-.sequence figure{{flex:0 0 176px;margin:0}} .sequence img{{width:100%;height:180px;background:#eae8e4}}
-figcaption{{overflow-wrap:anywhere}} figcaption small{{display:block;font-variant-numeric:tabular-nums}}
-.flag{{display:inline-block;background:#f7e4bc;color:#56380a;padding:1px 5px;margin:2px 4px 0 0;font-size:.8rem}}
-article>div{{min-width:0}} .table-scroll{{overflow-x:auto}} table{{border-collapse:collapse;font-variant-numeric:tabular-nums}}
-th,td{{text-align:left;padding:3px 10px 3px 0;white-space:nowrap;border-bottom:1px solid #deded8}}
-</style></head><body><h1>人像修图审阅</h1><p>{_escape(plan.get("global_style_summary", ""))}</p>
-<p>{len(plan["photos"])} 张照片 · {len(groups)} 个风格组。缩略图显示输入画面，请在 Lightroom 虚拟副本中检查显影效果。局部建议待人工逐项复核。</p>
+{css}
+</style>
+</head>
+<body>
+{_header(plan, groups, bool(retouch))}
+<main>
+{sections}
+{retouch}
+{warnings}
+</main>
+<footer class="wrap">
+<p>报告展示输入预览，请在 Lightroom 虚拟副本中检查显影效果。局部建议需逐项人工复核。</p>
 {revisions}
-{_photoshop_section(plan["photos"])}
-{("<h2>显影限幅与人工复核</h2><ul>" + warnings + "</ul>") if warnings else ""}
-{"".join(sections)}</body></html>"""
+<a href="#top">{_icon("up")}返回顶部</a>
+</footer>
+</body>
+</html>"""
     out = Path(output_path)
     if out.suffix.lower() not in {".htm", ".html"}:
         raise ValueError("Report output must be an HTML file")

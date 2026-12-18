@@ -46,7 +46,14 @@
 | `output\preview-plan.csv`、`output\apply-plan.csv` | 同一版本的两个 Lightroom 入口，需要放在同一目录 |
 | `output\report.html`、`output\local-adjustment-review.csv` | 中文审阅报告与逐张局部蒙版操作清单 |
 
-报告缩略图来自输入预览，最终效果请在 Lightroom 的代表照虚拟副本中检查。局部蒙版的选区名称、多人画面及检测失败时的处理见 [局部精修](docs/local-masks.md)。
+报告首页可按风格组跳转，也可直接查看 Photoshop 候选和限幅复核项。连拍较多时可横向滚动，点击片名查看参数，点击照片打开大图。报告展示的是输入预览，最终效果请在 Lightroom 的代表照虚拟副本中检查。局部蒙版的选区名称、多人画面及检测失败时的处理见 [局部精修](docs/local-masks.md)。
+
+已有批次可以单独生成新版报告。把 `$job` 指向批次目录，以下命令会另存一份 HTML，保留原报告和 Lightroom 清单。样式已内嵌，预览图片仍从原路径读取。
+
+```powershell
+$job = "$HOME\PortraitBatchEdit\jobs\session-001"
+& .\.venv\Scripts\python.exe -m portrait_edit.cli report --plan "$job\output\normalized-plan.json" --out "$job\output\review.html"
+```
 
 校验会逐张核对方案与清单中的原片及预览完整路径。如果限幅会反转调整方向或超过原定改动幅度，该滑块会沿用原值并列入复核。例如原曝光为 +1.20 EV、拟提到 +1.30 EV 时，报告会注明跳过，虚拟副本继承 +1.20 EV。旧清单缺少滑块原值时，报告显示「未记录」。
 

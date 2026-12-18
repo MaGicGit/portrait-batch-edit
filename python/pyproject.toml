@@ -19,4 +19,4 @@ portrait-edit = "portrait_edit.cli:main"
 packages = ["portrait_edit"]
 
 [tool.setuptools.package-data]
-portrait_edit = ["*.json"]
+portrait_edit = ["*.json", "report.css"]

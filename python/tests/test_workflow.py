@@ -13,6 +13,7 @@ from PIL import ExifTags, Image
 
 from portrait_edit.contact_sheets import make_contact_sheets
 from portrait_edit.plan import validate_and_export
+from portrait_edit.report import write_report
 from portrait_edit.scanner import scan_folder, scan_lightroom_manifest
 
 
@@ -74,6 +75,35 @@ class WorkflowTests(unittest.TestCase):
         for photo in (first, second):
             self.assertIn(photo["source_path"], str(caught.exception))
         self.assertEqual((self.job / "output/apply-plan.csv").read_bytes(), before)
+
+    def test_report_navigation_uses_group_and_photo_indices(self):
+        self.data["style_groups"][1].update(style_name="午后 <侧光>", lighting="柔光 & 逆光")
+        self.data["photos"][1]["photoshop_review"] = [photoshop_item()]
+        report = self.export()["report"].read_text("utf-8")
+        self.assertIn('href="#group-2">午后 &lt;侧光&gt;', report)
+        self.assertIn("柔光 &amp; 逆光", report)
+        self.assertIn('<a href="#retouch"', report)
+        self.assertIn('<a href="#warnings"', report)
+        # All three photos have the same filename. Only the last is the sun group's representative.
+        self.assertEqual(re.findall(r'class="jump" href="#photo-(\d+)"', report), ["3"])
+        anchors = re.findall(r' id="([^"]+)"', report)
+        self.assertEqual(len(anchors), len(set(anchors)))
+        self.assertFalse(set(re.findall(r'<a [^>]*href="#([^"]+)"', report)) - set(anchors))
+
+    def test_standalone_report_embeds_styles_and_explains_missing_preview(self):
+        photo = self.data["photos"][0]
+        photo["preview_path"] = str(self.job / "old & missing.jpg")
+        self.plan.write_text(json.dumps(self.data), "utf-8")
+        report = write_report(self.plan, self.job / "review.html").read_text("utf-8")
+        self.assertIn("<style>", report)
+        self.assertNotIn("<link", report)
+        self.assertNotIn('<a href="#retouch"', report)
+        self.assertNotIn('<a href="#warnings"', report)
+        detail = report.split('<article id="photo-1">', 1)[1].split("</article>", 1)[0]
+        self.assertIn("未找到输入预览", detail)
+        self.assertIn("old &amp; missing.jpg", detail)
+        self.assertNotIn("<img", detail)
+        self.assertIn("保留发丝 &lt;test&gt;", detail)
 
     def test_same_preview_names_and_optional_photo_identity(self):
         manifest = json.loads(self.manifest.read_text("utf-8"))
