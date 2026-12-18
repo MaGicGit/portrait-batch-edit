@@ -64,6 +64,19 @@ for i=1,3 do sources[i]=newPhoto(i, sourcePath(i)); selected[i]=sources[i] end
 local progress = {setPortionComplete=function() end, setCaption=function() end,
                   isCanceled=function() return cancelProgress end, done=function() end}
 modules.LrApplication = {activeCatalog=function() return catalog end}
+modules.LrExportSession = function(params)
+    local p, s = params.photosToExport[1], params.exportSettings
+    assert(p.master and #params.photosToExport == 1 and s.LR_format == "PNG")
+    assert(not s.LR_reimportExportedPhoto and not s.LR_size_doConstrain and s.LR_collisionHandling == "skip")
+    local path = child(s.LR_export_destinationPathPrefix, s.LR_tokenCustomString .. ".png")
+    local rendition = {photo=p, waitForRender=function()
+        if failRender then return false, "render error" end
+        saveRender(path, p.settings.Exposure2012)
+        if changeOnRender then p.settings.Texture=9 end
+        return true, path
+    end}
+    return {renditions=function() return ipairs({rendition}) end}
+end
 modules.LrMD5 = {digest=md5}
 modules.LrStringUtils = {encodeBase64=function(bytes)
     -- The Python callback accepts UTF-8 text; JPEGs contain arbitrary bytes.

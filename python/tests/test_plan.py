@@ -2,11 +2,23 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from portrait_edit.plan import validate_and_export
+from portrait_edit.adobe_steps import build_steps, markdown
+from portrait_edit.plan import _prepare, validate_and_export
 
 
 class PlanTests(unittest.TestCase):
+    def test_adobe_example_is_generated_from_fixture(self):
+        base = Path(__file__).resolve().parents[2] / "examples" / "adobe"
+        # The demonstration uses fictional Windows photo paths, including on non-Windows test hosts.
+        with patch.object(Path, "is_file", return_value=True), patch.object(Path, "is_absolute", return_value=True):
+            plan, _, _ = _prepare(base / "manifest.example.json", base / "ai-edit-plan.example.json")
+        steps = build_steps(plan)
+        self.assertTrue(steps["example_only"])
+        self.assertEqual(steps, json.loads((base / "adobe-steps.json").read_text(encoding="utf-8")))
+        self.assertEqual(markdown(steps), (base / "adobe-steps.md").read_text(encoding="utf-8"))
+
     def test_exports_csv_and_clamps_values(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

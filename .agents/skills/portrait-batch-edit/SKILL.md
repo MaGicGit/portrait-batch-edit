@@ -1,11 +1,19 @@
 ---
 name: portrait-batch-edit
-description: 从提示词自动导出 Lightroom Classic 当前选区或已导入文件夹的人像预览，在当前 Codex 对话逐张看图，生成显影、局部精修和代表照方案，供确认后用于虚拟副本。
+description: 从提示词自动导出 Lightroom Classic 当前选区或已导入文件夹的人像预览，在当前 Codex 对话逐张看图，导出 Lightroom 和 Photoshop 修图步骤，确认后通过虚拟副本和 Adobe 连接器分组试修、审片及续做。
 ---
 
 # Lightroom Classic 人像批量修图
 
 使用当前对话的图像查看能力（例如 `view_image`）进行视觉判断。Python 负责清单、联系表、校验和报告；Lua 插件负责 Lightroom 显影。视觉输入不可用时请用户附上预览图。本工作流无需 OpenAI API 或密钥。
+
+## 按步骤执行 Adobe 修图
+
+若用户请求导出详细修图步骤、预检、按步骤试修、使用 Adobe 或续做，请先读项目根目录的 `docs/adobe-codex.md`。用户给出 `output/adobe-steps.json` 时向上两级找到批次目录。已有方案直接校验或预检，不重跑原片预览。只请求导出时运行 validate 后交付中文步骤单、JSON 和报告，到此为止。
+
+在新方案中显式标注保留项的 `intent: preserve`。要试调整个背景时在对应 local_adjustments 条目上写结构化 adobe_action。仅将适合整图处理的临时瑕疵标注为整图祛瑕候选。确认前只生成建议，不上传。不得在 check_original、精确仿制、指定单个瑕疵或仅限一人的建议上添加自动动作。工具使用范围、参数和例子见上述文档。
+
+执行时按文档运行 adobe check、preview、queue 等命令和 `scripts/adobe-connector.js` 的分步调用。所有确认来自用户，先在 Lightroom 确认生成代表照并审片，再放行同版批量。仅在获准范围内将指定副本的显影导出图提供给 Adobe。每次实际看图后再继续。未完成或不可用的步骤如实列出，禁止把计划和本地模拟说成真实修图结果。
 
 ## 找到输入与工具
 

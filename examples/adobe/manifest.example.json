@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0",
+  "photos": [
+    {
+      "source_path": "D:/示例/门廊/A/DSC_0042.ARW",
+      "preview_path": "D:/示例/批次/previews/photo_demo-42.jpg",
+      "file_format": "RAW",
+      "catalog_id": "demo-catalog",
+      "uuid": "demo-42",
+      "develop_stamp": "demo-original",
+      "current_settings": { "Exposure2012": 0.4, "Highlights2012": -10 }
+    }
+  ]
+}

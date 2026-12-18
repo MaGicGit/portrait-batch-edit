@@ -7,3 +7,5 @@
 - `Apply Plan to Virtual Copies` 接受 `preview-plan.csv` 和 `apply-plan.csv`，两份文件须位于同一目录。预览只创建每组代表照；用户认可后，批量入口续做该版本其余照片。同名副本的创建、进度和错误都会在 Lightroom 中显示。
 
 局部精修建议保存在 Python 生成的 HTML 报告与 CSV 中。
+
+0.4 版支持 `adobe preview` 和 `adobe batch` 的本机请求。两者均通过 `CopyPlan.lua` 检查计划并显示确认框。`CopyExport.lua` 仅导出核对完成的本版虚拟副本，在新目录中生成 PNG 和 `copy-manifest.csv`。插件不连接云端。具体指令见 [Codex 执行说明](../../docs/adobe-codex.md)。

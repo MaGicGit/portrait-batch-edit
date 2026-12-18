@@ -1,0 +1,59 @@
+{
+  "schema_version": "1.0",
+  "example_only": true,
+  "style_groups": [
+    {
+      "id": "porch",
+      "style_name": "门廊侧光",
+      "rationale": "保留两侧面部的明暗差，减弱白墙对视线的干扰。"
+    }
+  ],
+  "photos": [
+    {
+      "source_path": "D:/示例/门廊/A/DSC_0042.ARW",
+      "preview_path": "D:/示例/批次/previews/photo_demo-42.jpg",
+      "style_group": "porch",
+      "preview": true,
+      "notes": "眼窝略暗，额头原有亮面仍需保留。\n先检查暗侧眼睑与眼窝的分界，再检查额头到颧骨的渐变。",
+      "global_settings": { "Exposure2012": 0.55, "Highlights2012": -18 },
+      "local_adjustments": [
+        {
+          "target": "background",
+          "status": "proposed_not_applied",
+          "location": "人物身后的整面白墙",
+          "observation": "白墙比脸抢眼，靠近头顶处尤其明显。",
+          "instruction": "选择手工方案时排除发丝、肩线和衣服，试降局部曝光。手工做过后跳过 Adobe 的背景调整。",
+          "settings": { "Exposure": -0.15 },
+          "stop_when": "视线先落在脸上，发缘没有暗圈。",
+          "adobe_action": { "action": "masked_tone", "selection": "background", "options": { "exposure": -0.1 } }
+        },
+        {
+          "target": "hair",
+          "status": "proposed_not_applied",
+          "intent": "preserve",
+          "location": "头顶和肩侧发梢",
+          "observation": "逆光发丝形成连续的亮边。",
+          "instruction": "保留发丝。",
+          "stop_when": "发梢不与白墙粘连。"
+        }
+      ],
+      "photoshop_review": [
+        {
+          "decision": "retouch",
+          "location": "主要观察两颊，同时检查鼻翼和下颌",
+          "observation": "两颊有几处散在的临时小痘。",
+          "instruction": "仅限明确允许整图自动祛瑕的照片。先检查全尺寸图，需要保护局部标记时改为手工逐点修复。",
+          "stop_when": "红点减弱，毛孔、肤质和个人特征保持不变。",
+          "adobe_action": { "action": "remove_blemishes", "scope": "whole_image" }
+        },
+        {
+          "decision": "check_original",
+          "location": "画面左侧眉尾",
+          "observation": "预览中的细线可能是眉毛或散发。",
+          "instruction": "原片 1:1 确认是散发且交付尺寸仍有干扰时，才在空白修复层从同光皮肤取样，分段修掉皮肤上的部分，避开眉缘。",
+          "stop_when": "眉形、毛流不变，皮肤无重复纹理。无法确认时保留。"
+        }
+      ]
+    }
+  ]
+}

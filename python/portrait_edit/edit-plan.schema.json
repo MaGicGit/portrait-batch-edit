@@ -2,7 +2,33 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Portrait Batch Edit Plan",
   "$defs": {
-    "reviewText": { "type": "string", "pattern": "\\S" }
+    "reviewText": { "type": "string", "pattern": "\\S" },
+    "backgroundTone": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "selection", "options"],
+      "properties": {
+        "action": { "const": "masked_tone" },
+        "selection": { "const": "background" },
+        "options": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["exposure"],
+          "properties": {
+            "exposure": { "type": "number", "minimum": -0.2, "maximum": 0.2, "not": { "const": 0 } }
+          }
+        }
+      }
+    },
+    "blemishes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "scope"],
+      "properties": {
+        "action": { "const": "remove_blemishes" },
+        "scope": { "const": "whole_image" }
+      }
+    }
   },
   "type": "object",
   "required": [
@@ -11,6 +37,7 @@
     "photos"
   ],
   "properties": {
+    "example_only": { "type": "boolean" },
     "schema_version": {
       "const": "1.0"
     },
@@ -98,6 +125,8 @@
                 "instruction"
               ],
               "properties": {
+                "intent": { "enum": ["preserve", "adjust"] },
+                "adobe_action": { "$ref": "#/$defs/backgroundTone" },
                 "target": {
                   "enum": [
                     "subject",
@@ -129,6 +158,18 @@
                   }
                 }
               },
+              "if": { "required": ["adobe_action"] },
+              "then": {
+                "required": ["location", "observation", "stop_when"],
+                "properties": {
+                  "target": { "const": "background" },
+                  "intent": { "const": "adjust" },
+                  "location": { "$ref": "#/$defs/reviewText" },
+                  "observation": { "$ref": "#/$defs/reviewText" },
+                  "instruction": { "$ref": "#/$defs/reviewText" },
+                  "stop_when": { "$ref": "#/$defs/reviewText" }
+                }
+              },
               "additionalProperties": true
             }
           },
@@ -138,12 +179,15 @@
               "type": "object",
               "required": ["decision", "location", "observation", "instruction", "stop_when"],
               "properties": {
+                "adobe_action": { "$ref": "#/$defs/blemishes" },
                 "decision": { "enum": ["retouch", "check_original"] },
                 "location": { "$ref": "#/$defs/reviewText" },
                 "observation": { "$ref": "#/$defs/reviewText" },
                 "instruction": { "$ref": "#/$defs/reviewText" },
                 "stop_when": { "$ref": "#/$defs/reviewText" }
               },
+              "if": { "required": ["adobe_action"] },
+              "then": { "properties": { "decision": { "const": "retouch" } } },
               "additionalProperties": false
             }
           },

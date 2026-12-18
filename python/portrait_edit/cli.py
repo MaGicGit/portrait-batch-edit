@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import json
+
+from . import adobe_run
 
 from .scanner import scan_folder, scan_lightroom_manifest
 from .contact_sheets import make_contact_sheets
@@ -31,7 +35,7 @@ def main() -> None:
     p_sheets.add_argument("--batch-size", type=int, default=20)
     p_sheets.add_argument("--columns", type=int, default=4)
 
-    p_validate = sub.add_parser("validate", help="Validate AI edit plan and export Lightroom CSVs")
+    p_validate = sub.add_parser("validate", help="Export Lightroom CSVs, Adobe steps (JSON/Markdown) and review")
     p_validate.add_argument("--manifest", required=True)
     p_validate.add_argument("--plan", required=True)
     p_validate.add_argument("--out", required=True)
@@ -40,8 +44,28 @@ def main() -> None:
     p_report.add_argument("--plan", required=True)
     p_report.add_argument("--out", required=True)
 
+    adobe = sub.add_parser("adobe", help="Check steps, request Lightroom copies or track Codex Adobe edits")
+    adobe.add_argument("command_name", choices=("check", "preview", "batch", "queue", "start", "done",
+                                               "approve", "skipped", "review", "failed", "retry"))
+    adobe.add_argument("--job", required=True, help="Directory containing manifest.json, ai-edit-plan.json and output/")
+    adobe.add_argument("--run", help="Existing run number, e.g. run-001")
+    adobe.add_argument("--actions", nargs="+", choices=adobe_run.ACTIONS, default=[])
+    adobe.add_argument("--key", help="Step key returned by the current queue")
+    adobe.add_argument("--confirmed", action="store_true", help="Only after explicit user confirmation")
+    adobe.add_argument("--result", help="Adobe PNG inspected by Codex")
+    adobe.add_argument("--reason", choices=adobe_run.REASONS)
+
     args = parser.parse_args()
-    if args.command == "scan":
+    if args.command == "adobe":
+        try:
+            data = adobe_run.execute(args.job, args.command_name, run=args.run, actions=args.actions,
+                                     key=args.key, confirmed=args.confirmed, result=args.result, reason=args.reason)
+            if args.key and "queue" in data:
+                data["queue"] = [e for e in data["queue"] if e["key"] == args.key]
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, csv.Error) as exc:
+            parser.exit(1, f"Adobe 任务未完成\n{exc}\n")
+        print(json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False))
+    elif args.command == "scan":
         print(scan_folder(args.input, args.workdir))
     elif args.command == "scan-lightroom":
         print(scan_lightroom_manifest(args.manifest, args.workdir))

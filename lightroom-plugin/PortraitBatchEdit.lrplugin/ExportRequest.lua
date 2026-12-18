@@ -7,8 +7,8 @@ local PreviewExport = require "PreviewExport"
 local runTask = require "Task"
 
 local function handle(url)
-    local id = url:match("^lightroom://com%.example%.portraitbatchedit/export/(req%-[a-z0-9_]+)$")
-    if not id then return end
+    local action, id = url:match("^lightroom://com%.example%.portraitbatchedit/(%a+)/(req%-[a-z0-9_]+)$")
+    if action ~= "export" and action ~= "copies" then return end
     runTask("Codex 导出人像预览", function(context)
         local child = LrPathUtils.child
         local base = child(LrPathUtils.getStandardFilePath("home"), "PortraitBatchEdit")
@@ -19,7 +19,11 @@ local function handle(url)
         local ok, err = LrTasks.pcall(function()
             local rows = Csv.parse(assert(LrFileUtils.readFile(running)))
             local row = rows[1]
-            assert(#rows == 1 and row.source_folder and LrPathUtils.isAbsolute(row.workdir), "无效的导出请求")
+            assert(#rows == 1 and LrPathUtils.isAbsolute(row.workdir), "无效的导出请求")
+            if action == "copies" then
+                return require("CopyExport")(context, row, running)
+            end
+            assert(row.source_folder, "无效的预览请求")
             local catalog = LrApplication.activeCatalog()
             local folder = row.source_folder ~= "" and row.source_folder or nil
             local photos = PreviewExport.photos(catalog, folder)

@@ -13,6 +13,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from .adobe_steps import build_steps, write_steps
 from .report import write_report
 
 RESOURCES = Path(__file__).parent
@@ -203,6 +204,26 @@ def _publish(stage, out, names):
         raise
 
 
+def _csv_matches(out, rows, revision):
+    def read(name):
+        with (out / name).open(encoding="utf-8-sig", newline="") as file:
+            reader = csv.DictReader(file)
+            if reader.fieldnames != CSV_FIELDS:
+                raise ValueError("unexpected CSV header")
+            return list(reader)
+
+    full = read("apply-plan.csv")
+    if read("preview-plan.csv") != [r for r in full if r["representative"] == "1"]:
+        return False
+    actual = []
+    for row in full:
+        if row["revision"] != revision or row["representative"] not in ("0", "1") or None in row:
+            return False
+        actual.append({**{k: row[k] for k in IDENTITY_FIELDS}, "representative": int(row["representative"]),
+                       **{k: float(row[k]) for k in BOUNDS if row[k] != ""}})
+    return sorted(actual, key=lambda row: row["source_path"]) == rows
+
+
 def _legacy_csv_revision(out, rows, revision, baselines):
     """Retain a previously published v1 CSV pair only while its actual application rows match."""
     try:
@@ -222,31 +243,14 @@ def _legacy_csv_revision(out, rows, revision, baselines):
         if not isinstance(legacy, str) or len(legacy) != 64 or any(c not in "0123456789abcdef" for c in legacy):
             return None
 
-        def read(name):
-            with (out / name).open(encoding="utf-8-sig", newline="") as file:
-                reader = csv.DictReader(file)
-                if reader.fieldnames != CSV_FIELDS:
-                    raise ValueError("unexpected CSV header")
-                return list(reader)
-
-        full = read("apply-plan.csv")
-        if read("preview-plan.csv") != [r for r in full if r["representative"] == "1"]:
-            return None
-        actual = []
-        for row in full:
-            if row["revision"] != legacy or row["representative"] not in ("0", "1") or None in row:
-                return None
-            actual.append({**{k: row[k] for k in IDENTITY_FIELDS}, "representative": int(row["representative"]),
-                           **{k: float(row[k]) for k in BOUNDS if row[k] != ""}})
-        if sorted(actual, key=lambda row: row["source_path"]) == rows:
+        if _csv_matches(out, rows, legacy):
             return legacy
     except (FileNotFoundError, ValueError, KeyError, TypeError, csv.Error):
         pass
     return None
 
 
-def validate_and_export(manifest_path: str | Path, plan_path: str | Path,
-                        out_dir: str | Path) -> dict[str, Path]:
+def _prepare(manifest_path, plan_path):
     manifest = load_json(manifest_path)
     plan = _normalize(manifest, load_json(plan_path))
     rows = sorted((_application_row(photo) for photo in plan["photos"]), key=lambda row: row["source_path"])
@@ -254,20 +258,48 @@ def validate_and_export(manifest_path: str | Path, plan_path: str | Path,
     baselines = {p["source_path"]: p["current_settings"] for p in manifest["photos"]
                  if not p.get("develop_stamp") and p.get("current_settings") is not None}
     revision = _digest([rows, baselines])
+    plan["develop_revision"] = revision
+    plan["review_revision"] = _digest(plan)
+    return plan, rows, baselines
+
+
+def verified_steps(job: Path) -> tuple[dict, str]:
+    """Reconstruct from inputs. Neither an exported instruction nor a CLI flag grants consent."""
+    out = job / "output"
+    with _publication_lock(out):
+        plan, rows, baselines = _prepare(job / "manifest.json", job / "ai-edit-plan.json")
+        legacy = _legacy_csv_revision(out, rows, plan["develop_revision"], baselines)
+        if legacy:
+            plan["legacy_csv_revision"] = legacy
+        steps = build_steps(plan)
+        if steps["example_only"]:
+            raise ValueError("样例禁止执行")
+        if (_digest(load_json(out / "normalized-plan.json")) != _digest(plan)
+                or _digest(load_json(out / "adobe-steps.json")) != _digest(steps)
+                or not _csv_matches(out, rows, steps["csv_revision"])):
+            raise ValueError("方案或 CSV 与原始输入不一致，请重新 validate")
+        # Match the existing LrMD5 digest used as the plugin's copy key.
+        return steps, hashlib.md5((out / "apply-plan.csv").read_bytes()).hexdigest()
+
+
+def validate_and_export(manifest_path: str | Path, plan_path: str | Path,
+                        out_dir: str | Path) -> dict[str, Path]:
+    plan, rows, baselines = _prepare(manifest_path, plan_path)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     names = {"normalized_plan": "normalized-plan.json", "local_adjustments": "local-adjustment-review.csv",
+             "adobe_steps": "adobe-steps.json", "adobe_markdown": "adobe-steps.md",
              "report": "report.html", "preview_csv": "preview-plan.csv", "apply_csv": "apply-plan.csv"}
     with _publication_lock(out), tempfile.TemporaryDirectory(dir=out) as staging:
         stage = Path(staging)
+        revision = plan["develop_revision"]
         legacy = _legacy_csv_revision(out, rows, revision, baselines)
-        plan["develop_revision"] = revision
-        plan["review_revision"] = _digest(plan)
         if legacy:
             plan["legacy_csv_revision"] = legacy
         payload = json.dumps(plan, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
         (stage / names["normalized_plan"]).write_text(payload, encoding="utf-8")
-        write_report(stage / names["normalized_plan"], stage / names["report"])
+        write_steps(plan, stage)
+        write_report(stage / names["normalized_plan"], stage / names["report"], published_dir=out)
         with (stage / names["local_adjustments"]).open("w", newline="", encoding="utf-8-sig") as f:
             writer = csv.writer(f)
             writer.writerow(["source_path", "style_group", "target", "status", "instruction", "settings_json",
@@ -285,6 +317,7 @@ def validate_and_export(manifest_path: str | Path, plan_path: str | Path,
                     for row in rows:
                         if kind == "apply_csv" or row["representative"]:
                             writer.writerow({**row, "revision": revision})
-        order = ("preview_csv", "apply_csv", "local_adjustments", "report", "normalized_plan")
+        order = ("preview_csv", "apply_csv", "local_adjustments", "adobe_steps", "adobe_markdown",
+                 "report", "normalized_plan")
         _publish(stage, out, (names[k] for k in order))
     return {key: out / name for key, name in names.items()}

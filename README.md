@@ -43,8 +43,10 @@
 | `manifest.json`、`contact-sheets\index.json` | 每张照片与联系表格子的对应关系 |
 | `ai-edit-plan.json` | Codex 根据实际画面拟定的分组、逐张调整与局部建议 |
 | `output\normalized-plan.json` | 已校验的目标值、代表照及限幅记录 |
+| `output\adobe-steps.md`、`output\adobe-steps.json` | 逐张 Lightroom 与 Photoshop 步骤单、供当前 Codex 对话读取的清单 |
 | `output\preview-plan.csv`、`output\apply-plan.csv` | 同一版本的两个 Lightroom 入口，需要放在同一目录 |
 | `output\report.html`、`output\local-adjustment-review.csv` | 中文审阅报告与逐张局部蒙版操作清单 |
+| `runs\run-001\comparison.html` | 进入试修后生成的输入、显影及 Adobe 实际结果对照。编号按批次内执行顺序递增 |
 
 报告首页可按风格组跳转，也可直接查看 Photoshop 候选和限幅复核项。连拍较多时可横向滚动，点击片名查看参数，点击照片打开大图。报告展示的是输入预览，最终效果请在 Lightroom 的代表照虚拟副本中检查。局部蒙版的选区名称、多人画面及检测失败时的处理见 [局部精修](docs/local-masks.md)。
 
@@ -58,6 +60,20 @@ $job = "$HOME\PortraitBatchEdit\jobs\session-001"
 校验会逐张核对方案与清单中的原片及预览完整路径。如果限幅会反转调整方向或超过原定改动幅度，该滑块会沿用原值并列入复核。例如原曝光为 +1.20 EV、拟提到 +1.30 EV 时，报告会注明跳过，虚拟副本继承 +1.20 EV。旧清单缺少滑块原值时，报告显示「未记录」。
 
 只改 Photoshop 建议、局部建议或审阅备注时，编辑 `ai-edit-plan.json` 并重新运行 `validate` 即可更新报告。两份 Lightroom CSV 和已经审过的代表照可继续使用。更改实际写入的显影目标、原片基线、分组或代表照时，需要按新版本打样。升级旧批次时，请在原来的输出目录校验，以便核对并沿用已审的 CSV。
+
+## 在 Codex 里导出步骤、试修和续做
+
+运行 `validate` 时自动生成 [中文步骤单](examples/adobe/adobe-steps.md) 和 [JSON 清单](examples/adobe/adobe-steps.json)。报告顶部可打开两份文件，照片详情可展开步骤。示例取自[虚构方案](examples/adobe/ai-edit-plan.example.json)。旧方案可以重新校验，原有文字建议默认供人工复核。单独导出不依赖 Adobe 登录，不会上传图片。
+
+在项目中按实际需要分别发送以下指令。
+
+> $portrait-batch-edit 对当前选区生成 Lightroom 和 Photoshop 详细步骤。给适合整片背景调整的照片标注 Adobe 自动动作。先只导出。
+
+> 确认每组创建一张代表照虚拟副本。允许 $adobe 对这些代表照的显影导出图试调背景，给我看三版对照。
+
+> 已检查并认可这版代表照的显影和背景试修。批量按各自的方案显影，允许 $adobe 处理同组其余需要调背景的显影导出图。
+
+项目技能在当前对话调用 Adobe 连接器。首版可试调整个背景的曝光，以及单独授权的整图自动祛瑕。精准仿制、指定单个瑕疵和纹理重建列在手工清单。Adobe 结果为独立 PNG，保留 Lightroom 虚拟副本。真实运行依赖 Lightroom Classic、更新后的插件、可用的 Adobe 连接器和该会话允许的素材传入及保存方式。详见 [执行与恢复说明](docs/adobe-codex.md)。
 
 ## 单独运行 Python
 
@@ -91,4 +107,4 @@ $pythonBin = '.\.venv\Scripts\python.exe'
 .\run-tests.ps1
 ```
 
-测试包含 Python 扫描、联系表、方案校验及中文报告，并在 Lua 5.1 SDK 模拟环境运行实际插件入口。Lightroom 主机上仍需验收插件加载、真实虚拟副本画面和目录持久化。步骤和后续阶段见 [开发与验收计划](docs/phase-plan.md)；模块之间的数据流见 [架构](docs/architecture.md)。
+测试包含 Python 扫描、联系表、步骤导出、试修队列及中文报告，并在 Lua 5.1 SDK 模拟环境运行实际插件入口。安装 Node.js 18+ 后也会运行 Adobe 连接器模拟测试。真实 Lightroom 主机和 Adobe 账号仍需验收。步骤和后续阶段见 [开发与验收计划](docs/phase-plan.md)，模块之间的数据流见 [架构](docs/architecture.md)。

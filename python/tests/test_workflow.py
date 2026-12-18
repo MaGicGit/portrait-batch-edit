@@ -317,6 +317,67 @@ class WorkflowTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "photoshop_review"):
                     self.export()
 
+    def test_adobe_steps_include_all_reviews_and_do_not_change_develop(self):
+        photos = self.data["photos"]
+        previous = self.export()
+        csv_before = [previous[k].read_bytes() for k in ("preview_csv", "apply_csv")]
+        local = dict(target="background", status="proposed_not_applied", instruction="整面背景",
+                     settings={"Exposure": -0.15}, location="背景", observation="过亮", stop_when="无灰边",
+                     adobe_action=dict(action="masked_tone", selection="background", options=dict(exposure=-0.1)))
+        photos[1]["local_adjustments"].append(local)
+        photos[1]["photoshop_review"] = [photoshop_item("check_original"), dict(
+            photoshop_item(), adobe_action={"action": "remove_blemishes", "scope": "whole_image"})]
+        photos[1]["notes"] = "<img> ![x](https://example.org)"
+        photos[2]["photoshop_review"] = []
+        photos[2]["local_adjustments"][0].update(intent="preserve", settings={})
+        photos.reverse()
+        result = self.export()
+        first = {k: p.read_bytes() for k, p in result.items()}
+        self.assertEqual(first, {k: p.read_bytes() for k, p in self.export().items()})
+        self.assertEqual(csv_before, [first[k] for k in ("preview_csv", "apply_csv")])
+        steps = json.loads(first["adobe_steps"])
+        self.assertFalse(steps["example_only"])
+        self.assertEqual([p["photoshop_assessment"] for p in steps["photos"]], ["missing", "reviewed", "empty"])
+        self.assertEqual([p["source_path"] for p in steps["photos"]], [p["source_path"] for p in reversed(photos)])
+        p = steps["photos"][1]
+        self.assertEqual(p["lightroom"][0]["setting_changes"]["Exposure2012"]["final"], 1)
+        self.assertEqual(p["lightroom"][2]["settings"], {"Exposure": -0.15})
+        self.assertEqual(p["photoshop"][0]["alternative_to"], "L3")
+        self.assertEqual(p["photoshop"][0]["options"], {"exposure": -0.1})
+        self.assertEqual([s["executor"] for s in p["photoshop"]], ["adobe", "manual", "adobe"])
+        self.assertEqual(steps["photos"][2]["lightroom"][1]["action"], "preserve")
+        md = first["adobe_markdown"].decode()
+        for term in ("已限幅", "未记录", "1:1", "二选一", "整图祛瑕", "停手条件", "尚未评估"):
+            self.assertIn(term, md)
+        self.assertNotIn("<img>", md)
+        self.assertNotIn("![x]", md)
+        for name in ("adobe_markdown", "adobe_steps"):
+            self.assertIn(result[name].resolve().as_uri(), first["report"].decode())
+
+    def test_adobe_invalid_actions_leave_outputs_intact(self):
+        files = self.export()
+        before = {k: p.read_bytes() for k, p in files.items()}
+        item = self.data["photos"][0]
+        blemish = dict(action="remove_blemishes", scope="whole_image")
+        for candidate in (dict(photoshop_item("check_original"), adobe_action=blemish),
+                          dict(photoshop_item(), adobe_action=dict(blemish, scope="face")),
+                          dict(photoshop_item(), adobe_action=dict(blemish, command="run"))):
+            item["photoshop_review"] = [candidate]
+            with self.assertRaises(ValueError):
+                self.export()
+        item["photoshop_review"] = [dict(photoshop_item(), adobe_action=blemish)] * 2
+        with self.assertRaisesRegex(ValueError, "重复"):
+            self.export()
+        del item["photoshop_review"]
+        for target, intent, exposure in (("background","adjust",0.21), ("background","adjust",True),
+                                          ("hair","adjust",0.1), ("background","preserve",0.1)):
+            item["local_adjustments"][0].update(
+                target=target, intent=intent, location="位置", observation="依据", stop_when="停",
+                adobe_action=dict(action="masked_tone", selection="background", options=dict(exposure=exposure)))
+            with self.assertRaises(ValueError):
+                self.export()
+        self.assertEqual(before, {k: p.read_bytes() for k, p in files.items()})
+
     def test_invalid_plans_leave_last_good_outputs_intact(self):
         before = self.export()["apply_csv"].read_bytes()
         original = json.dumps(self.data)
@@ -390,6 +451,7 @@ class WorkflowTests(unittest.TestCase):
             result = subprocess.run([sys.executable, "-X", "utf8", "-m", "portrait_edit.cli", *args],
                                     cwd=self.job, capture_output=True, encoding="utf-8")
             self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
 
         self.data["photos"][1]["photoshop_review"] = [photoshop_item()]
         self.plan.write_text(json.dumps(self.data), "utf-8")
@@ -398,6 +460,11 @@ class WorkflowTests(unittest.TestCase):
         run("scan-lightroom", "--manifest", "lightroom-manifest.csv", "--workdir", ".")
         run("sheets", "--manifest", "manifest.json", "--out", "sheets")
         run("validate", "--manifest", "manifest.json", "--plan", self.plan.name, "--out", "output")
+        check = json.loads(run("adobe", "check", "--job", "."))
+        self.assertFalse(check["lightroom_identity"])
+        self.assertEqual(len(check["photos"]), 3)
+        self.assertEqual(check["photos"][1]["manual"], ["P1"])
+        self.assertFalse((self.job / "runs").exists())
         run("report", "--plan", "output/normalized-plan.json", "--out", "review.html")
         self.assertEqual((self.job / "review.html").read_bytes(), (self.job / "output/report.html").read_bytes())
         self.assertEqual(inputs, {p: p.read_bytes() for p in inputs})

@@ -11,8 +11,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PIL import Image
+from portrait_edit.adobe_run import _render, _load_phase, execute
 from portrait_edit.lightroom_export import export_lightroom
-from portrait_edit.plan import BOUNDS, CSV_FIELDS, validate_and_export
+from portrait_edit.plan import BOUNDS, CSV_FIELDS, validate_and_export, verified_steps
 from portrait_edit.scanner import scan_lightroom_manifest
 
 try:
@@ -58,6 +59,10 @@ class LightroomWorkflow(unittest.TestCase):
         jpg = io.BytesIO()
         Image.new("RGB", (20, 40)).save(jpg, format="JPEG")
         self.g.jpegBytes = jpg.getvalue()
+        def save_render(path, exposure):
+            with Path(path).open("xb") as f:
+                Image.new("RGB", (20, 40), (round(90 + exposure * 60), 20, 30)).save(f, format="PNG")
+        self.g.saveRender = save_render
         self.lua.execute(Path(__file__).with_name("catalog_fixture.lua").read_text("utf-8"))
         self.g.chosenPath = str(self.job)
         self.execute("ExportPreviews")
@@ -124,6 +129,166 @@ class LightroomWorkflow(unittest.TestCase):
             rows = list(csv.DictReader(stream))
         self.assertEqual([r["source_path"] for r in rows], [self.g.sourcePath(1), self.g.sourcePath(2)])
         self.assertEqual(self.counts(), [0, 1, 0])
+
+    def with_plugin(self, fn, *args, **kwargs):
+        handler = self.lua.execute((PLUGIN / "ExportRequest.lua").read_text("utf-8")).URLHandler
+        def deliver(url):
+            self.assertIn("/copies/req-", url)
+            handler(url)
+            handler(url)
+
+        with patch.object(Path, "home", return_value=Path(self.g.requestHome)), \
+             patch("portrait_edit.lightroom_export._open_lightroom", side_effect=deliver):
+            return fn(*args, **kwargs)
+
+    def request_render(self, phase, reviewed=()):
+        return self.with_plugin(_render, self.job.resolve(), self.job.resolve(), phase, *verified_steps(self.job), reviewed)
+
+    def adobe(self, command, **options):
+        if command not in ("preview", "check"):
+            options.setdefault("run", "run-001")
+        options.setdefault("actions", ["masked_tone"])
+        return self.with_plugin(execute, self.job, command, **options)
+
+    def adobe_plan(self):
+        for p in self.plan["photos"][:2]:
+            p["local_adjustments"] = [dict(target="background", status="proposed_not_applied",
+                location="墙", observation="亮", instruction="暗一些", stop_when="脸部不变",
+                adobe_action=dict(action="masked_tone", selection="background", options=dict(exposure=-0.1)))]
+        self.plan["photos"][1]["photoshop_review"] = [dict(decision="retouch", location="脸颊",
+            observation="散在小痘", instruction="整图试修", stop_when="保留毛孔",
+            adobe_action=dict(action="remove_blemishes", scope="whole_image"))]
+        self.compile_plan()
+
+    def test_adobe_queue_confirmations_result_verification_and_resume(self):
+        self.adobe_plan()
+        self.assertTrue(self.adobe("check")["lightroom_identity"])
+        with self.assertRaisesRegex(ValueError, "明确确认"):
+            self.adobe("preview")
+        self.assertEqual(self.counts(), [0, 0, 0])
+        preview = self.adobe("preview", confirmed=True)
+        task, = preview["queue"]
+        self.assertTrue(task["sample"])
+        self.assertNotEqual(task["input"], self.plan["photos"][0]["preview_path"])
+        with self.assertRaises(ValueError):
+            self.adobe("batch")
+        with self.assertRaises(ValueError):
+            self.adobe("start", key=task["key"], confirmed=True, actions=[])
+        self.adobe("start", key=task["key"], confirmed=True)
+        with self.assertRaisesRegex(ValueError, "禁止重复"):
+            self.adobe("start", key=task["key"], confirmed=True)
+        result = self.job / "adobe-return.png"
+        Image.new("RGB", (20, 20)).save(result)
+        with self.assertRaisesRegex(ValueError, "尺寸"):
+            self.adobe("done", key=task["key"], result=result)
+        Image.new("RGB", (20, 40), (77, 20, 30)).save(result)
+        done = self.adobe("done", key=task["key"], result=result)["queue"][0]
+        self.assertEqual(Path(done["output"]).read_bytes(), result.read_bytes())
+        batch = self.adobe("batch", confirmed=True)
+        self.assertEqual(self.counts(), [1, 1, 1])
+        self.assertEqual([e["state"] for e in batch["queue"]], ["done", "waiting_review", "unauthorized"])
+        with self.assertRaises(ValueError):
+            self.adobe("start", key=batch["queue"][1]["key"], confirmed=True)
+        with self.assertRaises(ValueError):
+            self.adobe("approve", key=task["key"])
+        approved = self.adobe("approve", key=task["key"], confirmed=True)
+        self.assertEqual(approved["queue"][1]["state"], "ready")
+        second = approved["queue"][1]["key"]
+        self.adobe("start", key=second, confirmed=True)
+        both = ["masked_tone", "remove_blemishes"]
+        self.assertEqual(self.adobe("queue", actions=both)["queue"][2]["state"], "waiting_input")
+        with self.assertRaisesRegex(ValueError, "已用于其他步骤"):
+            self.adobe("done", key=second, result=result)
+        result = self.job / "adobe-return-2.png"
+        Image.new("RGB", (20, 40), (96, 20, 30)).save(result)
+        self.adobe("done", key=second, result=result)
+        remaining = self.adobe("queue", actions=both)["queue"]
+        self.assertEqual(remaining[2]["input"], remaining[1]["output"])
+        self.assertTrue(remaining[2]["sample"])  # The representative didn't need blemish removal.
+        self.adobe("review", key=remaining[2]["key"], actions=both, reason="manual")
+        self.plan["photos"][1]["notes"] = "补充说明"
+        self.compile_plan()
+        resume = self.adobe("queue", actions=both)
+        self.assertEqual([e["state"] for e in resume["queue"]], ["done","done","review"])
+        self.assertIn("已手工处理或需人工介入", Path(resume["report"]).read_text("utf-8"))
+        self.plan["photos"][1]["local_adjustments"][0]["adobe_action"]["options"]["exposure"] = -0.12
+        self.compile_plan()
+        self.assertEqual(self.adobe("queue")["queue"][1]["state"], "waiting_review")
+        self.plan["photos"][0]["global_settings"]["Exposure2012"] = 0.4
+        self.compile_plan()
+        with self.assertRaisesRegex(ValueError, "显影版本已改变"):
+            self.adobe("queue")
+
+    def test_adobe_retry_requires_confirmation_and_disjoint_session(self):
+        self.adobe_plan()
+        task, = self.adobe("preview", confirmed=True)["queue"]
+        key = task["key"]
+        self.adobe("start", key=key, confirmed=True)
+        with self.assertRaises(ValueError):
+            self.adobe("retry", key=key, confirmed=True)
+        self.adobe("failed", key=key, reason="remote")
+        with self.assertRaises(ValueError):
+            self.adobe("retry", key=key)
+        retry, = self.adobe("retry", key=key, confirmed=True)["queue"]
+        self.assertEqual(retry["state"], "ready")
+        self.assertEqual(retry["attempt"], 2)
+        self.assertNotEqual(task["session_key"], retry["session_key"])
+        self.assertEqual(self.adobe("start", key=key, confirmed=True)["queue"][0]["session_key"], retry["session_key"])
+
+    def test_adobe_tampering_or_example_cannot_start(self):
+        self.adobe_plan()
+        for name in ("adobe-steps.json", "normalized-plan.json", "apply-plan.csv"):
+            path = self.job / "output" / name
+            original = path.read_bytes()
+            path.write_bytes(original.replace(b"id-1", b"id-9"))
+            with self.assertRaisesRegex(ValueError, "不一致"):
+                self.adobe("preview", confirmed=True)
+            path.write_bytes(original)
+        self.plan["example_only"] = True
+        self.compile_plan()
+        with self.assertRaisesRegex(ValueError, "样例"):
+            self.adobe("preview", confirmed=True)
+        self.assertEqual(self.counts(), [0, 0, 0])
+        del self.plan["example_only"]
+        self.compile_plan()
+        task, = self.adobe("preview", confirmed=True)["queue"]
+        Image.new("RGB", (20, 40)).save(task["input"])
+        with self.assertRaisesRegex(ValueError, "内容或尺寸"):
+            self.adobe("start", key=task["key"], confirmed=True)
+
+    def test_copy_render_identity_retry_gate_and_settings(self):
+        self.g.answer = "cancel"
+        with self.assertRaisesRegex(RuntimeError, "取消"):
+            self.request_render("preview")
+        self.assertEqual(self.counts(), [0, 0, 0])
+        self.g.answer = "ok"
+        rows = self.request_render("preview")
+        self.assertEqual([r["uuid"] for r in rows], ["id-1", "id-3"])
+        self.assertEqual(self.counts(), [1, 0, 1])
+        self.assertEqual(_load_phase(self.job.resolve(), "preview", *verified_steps(self.job)), rows)
+        with self.assertRaisesRegex(RuntimeError, "代表照身份"):
+            self.request_render("batch", rows[:1])
+        self.assertEqual(self.counts(), [1, 0, 1])
+        rest = self.request_render("batch", rows)
+        self.assertEqual([r["uuid"] for r in rest], ["id-2"])
+        self.assertEqual(self.counts(), [1, 1, 1])
+        for r in rows + rest:
+            with Image.open(r["render_path"]) as im:
+                self.assertEqual(im.getpixel((0, 0))[0], 90 + 20 * (int(r["uuid"][-1]) - 1))
+        self.g.settings(2, True).Texture = 7
+        with self.assertRaisesRegex(RuntimeError, "已手调"):
+            self.request_render("batch", rows)
+
+    def test_copy_render_rejects_changed_copy_and_failed_rendition(self):
+        self.g.failRender = True
+        with self.assertRaisesRegex(RuntimeError, "render error"):
+            self.request_render("preview")
+        self.g.failRender = False
+        self.g.changeOnRender = True
+        with self.assertRaisesRegex(RuntimeError, "导出时照片发生变化"):
+            self.request_render("preview")
+        self.assertFalse((self.job / "preview.json").exists())
+        self.assertEqual(self.counts(), [1, 0, 1])
 
     def test_prompt_reports_empty_selection_missing_folder_and_cancel(self):
         self.lua.execute('c=import("LrApplication").activeCatalog(); c:setSelectedPhotos(nil, {})')

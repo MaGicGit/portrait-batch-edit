@@ -1,0 +1,122 @@
+{
+  "csv_revision": "e3e89d5d98179dcb3e993665fbe7ae5b9fe741094996d288363e2bd6efcf471b",
+  "develop_revision": "e3e89d5d98179dcb3e993665fbe7ae5b9fe741094996d288363e2bd6efcf471b",
+  "example_only": true,
+  "global_style_summary": "",
+  "photos": [
+    {
+      "catalog_id": "demo-catalog",
+      "develop_stamp": "demo-original",
+      "lightroom": [
+        {
+          "action": "apply_develop",
+          "executor": "lightroom_classic",
+          "id": "L1",
+          "instruction": "确认后由插件按同版 CSV 写入最终绝对值，未列滑块继承原片。",
+          "location": "全图",
+          "observation": "眼窝略暗，额头原有亮面仍需保留。",
+          "setting_changes": {
+            "Exposure2012": {
+              "at_limit": false,
+              "current": 0.4,
+              "delta": 0.15,
+              "final": 0.55,
+              "large_change": false,
+              "requested": 0.55,
+              "status": "planned"
+            },
+            "Highlights2012": {
+              "at_limit": false,
+              "current": -10,
+              "delta": -8,
+              "final": -18,
+              "large_change": false,
+              "requested": -18,
+              "status": "planned"
+            }
+          },
+          "stop_when": "对照原片和同组照片，核对脸颈肤色、亮面渐变和暗部细节。"
+        },
+        {
+          "action": "local_suggestion",
+          "executor": "manual",
+          "id": "L2",
+          "instruction": "选择手工方案时排除发丝、肩线和衣服，试降局部曝光。手工做过后跳过 Adobe 的背景调整。",
+          "location": "人物身后的整面白墙",
+          "observation": "白墙比脸抢眼，靠近头顶处尤其明显。",
+          "settings": {
+            "Exposure": -0.15
+          },
+          "status": "proposed_not_applied",
+          "stop_when": "视线先落在脸上，发缘没有暗圈。",
+          "target": "background"
+        },
+        {
+          "action": "preserve",
+          "executor": "none",
+          "id": "L3",
+          "instruction": "保留发丝。",
+          "location": "头顶和肩侧发梢",
+          "observation": "逆光发丝形成连续的亮边。",
+          "settings": {},
+          "status": "proposed_not_applied",
+          "stop_when": "发梢不与白墙粘连。",
+          "target": "hair"
+        }
+      ],
+      "notes": "眼窝略暗，额头原有亮面仍需保留。\n先检查暗侧眼睑与眼窝的分界，再检查额头到颧骨的渐变。",
+      "photoshop": [
+        {
+          "action": "masked_tone",
+          "alternative_to": "L2",
+          "executor": "adobe",
+          "id": "P1",
+          "instruction": "确认仍需调整且未手工执行。选择主体并反选，检查发缘、皮肤和衣物，仅对通过检查的背景蒙版试调。无法确认选区时转人工，禁止调整全图。",
+          "location": "人物身后的整面白墙",
+          "observation": "白墙比脸抢眼，靠近头顶处尤其明显。",
+          "options": {
+            "exposure": -0.1
+          },
+          "selection": "background",
+          "stop_when": "视线先落在脸上，发缘没有暗圈。"
+        },
+        {
+          "action": "remove_blemishes",
+          "decision": "retouch",
+          "executor": "adobe",
+          "id": "P2",
+          "instruction": "仅限明确允许整图自动祛瑕的照片。先检查全尺寸图，需要保护局部标记时改为手工逐点修复。",
+          "location": "主要观察两颊，同时检查鼻翼和下颌",
+          "observation": "两颊有几处散在的临时小痘。",
+          "scope": "whole_image",
+          "stop_when": "红点减弱，毛孔、肤质和个人特征保持不变。"
+        },
+        {
+          "action": "check_original",
+          "decision": "check_original",
+          "executor": "manual",
+          "id": "P3",
+          "instruction": "原片 1:1 确认是散发且交付尺寸仍有干扰时，才在空白修复层从同光皮肤取样，分段修掉皮肤上的部分，避开眉缘。",
+          "location": "画面左侧眉尾",
+          "observation": "预览中的细线可能是眉毛或散发。",
+          "stop_when": "眉形、毛流不变，皮肤无重复纹理。无法确认时保留。"
+        }
+      ],
+      "photoshop_assessment": "reviewed",
+      "preview": true,
+      "preview_path": "D:/示例/批次/previews/photo_demo-42.jpg",
+      "source_path": "D:/示例/门廊/A/DSC_0042.ARW",
+      "style_group": "porch",
+      "uuid": "demo-42"
+    }
+  ],
+  "review_revision": "848ec71879813333d6c6f5a45aba1df7cd7d2e3f74dc304d6e560cb5d650cbef",
+  "schema_version": "adobe-steps/1",
+  "style_groups": [
+    {
+      "id": "porch",
+      "rationale": "保留两侧面部的明暗差，减弱白墙对视线的干扰。",
+      "style_name": "门廊侧光"
+    }
+  ]
+}

@@ -35,8 +35,9 @@ def _open_lightroom(url: str) -> None:
         raise OSError("Windows 无法打开 Lightroom 链接，请检查 Lightroom Classic 的安装") from exc
 
 
-def _wait_for_export(request: Path, job: Path) -> Path:
-    url = f"lightroom://com.example.portraitbatchedit/export/{request.name}"
+def _wait_for_export(request: Path, job: Path, *, copies=False) -> Path:
+    action = "copies" if copies else "export"
+    url = f"lightroom://com.example.portraitbatchedit/{action}/{request.name}"
     pending = request / "pending.csv"
     start = time.monotonic()
     next_delivery = start
@@ -51,14 +52,14 @@ def _wait_for_export(request: Path, job: Path) -> Path:
         else:
             time.sleep(0.5)
 
-    manifest = job / "lightroom-manifest.csv"
-    previews = job / "previews"
+    manifest = job / ("copy-manifest.csv" if copies else "lightroom-manifest.csv")
+    previews = job / ("rendered" if copies else "previews")
     last_change, previous_stamp = time.monotonic(), None
     while True:
         if (request / "failed").is_file():
             detail = request / "error.txt"
             message = detail.read_text(encoding="utf-8") if detail.is_file() else "请查看 Lightroom 的错误提示"
-            raise RuntimeError(f"预览导出失败：{message}")
+            raise RuntimeError(f"Lightroom 导出失败：{message}")
         if (request / "done").is_file():
             if manifest.is_file():
                 return manifest
@@ -68,8 +69,8 @@ def _wait_for_export(request: Path, job: Path) -> Path:
         stamp = previews.stat().st_mtime_ns if previews.is_dir() else None
         if stamp != previous_stamp:
             last_change, previous_stamp = time.monotonic(), stamp
-        if time.monotonic() - last_change >= 180:
-            raise TimeoutError(f"Lightroom 已接收请求，三分钟内未见导出进度。请检查 Lightroom。工作目录：{job}")
+        if time.monotonic() - last_change >= (1800 if copies else 180):
+            raise TimeoutError(f"Lightroom 已接收请求，但未见导出进度。请检查 Lightroom。工作目录：{job}")
         time.sleep(0.5)
 
 
@@ -91,3 +92,20 @@ def export_lightroom(workdir: str | Path | None = None, source_folder: str | Pat
             writer.writerow(("workdir", "source_folder"))
             writer.writerow((str(job), folder))
         return _wait_for_export(request, job)
+
+
+def request_copies(out: Path, dest: Path, phase: str, digest: str, revision: str, reviewed: list) -> Path:
+    inbox = Path.home() / "PortraitBatchEdit" / "requests"
+    inbox.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=inbox, prefix="req-") as temp:
+        request = Path(temp)
+        if phase == "batch":
+            with (request / "reviewed.csv").open("x", encoding="utf-8", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(("uuid", "copy_uuid"))
+                writer.writerows((p["uuid"], p["copy_uuid"]) for p in reviewed)
+        with (request / "pending.csv").open("x", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(("workdir", "plan_dir", "phase", "digest", "revision"))
+            writer.writerow((str(dest), str(out), phase, digest, revision))
+        return _wait_for_export(request, dest, copies=True)

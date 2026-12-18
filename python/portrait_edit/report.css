@@ -47,6 +47,10 @@ nav [href="#warnings"] :is(.icon, b) { color: var(--amber); }
 header p { margin-top: .85rem; }
 .index { margin-top: 1rem; }
 .index a { color: var(--iris); font-weight: 550; }
+summary { color: var(--iris); cursor: pointer; }
+.index code { display: block; user-select: all; max-width: 50em; }
+.steps { margin: 1.4rem 0; padding: 1rem; background: var(--mount); }
+.steps p { margin-top: .7rem; }
 
 /* Contact sheet. Keep the full input frame visible in every view. */
 .contact { background: var(--mount); padding-block: clamp(1.75rem, 3.4vw, 3.25rem); }

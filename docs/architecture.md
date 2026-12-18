@@ -9,7 +9,10 @@ Codex 提示词 → Lightroom 导出指定选区或文件夹的原片预览 → 
 | `scanner.py`、`contact_sheets.py` | 解析 Lightroom 或文件夹输入；索引保留每格到源照片的映射 |
 | `plan.py`、`report.py` | 校验 v1.0 JSON、源片覆盖和风格组，限制数值范围，生成报告和同一版本的预览与批量 CSV |
 | `Csv.lua`、`Bounds.lua`、`Develop.lua` | 解析带引号的 CSV，独立检查参数边界，校验实际显影回读。测试检查 Python 与 Lua 的范围一致 |
-| `ApplyPlan.lua` | 逐项核对目录、原片、版本及代表照；用户确认后仅修改与该原片关联的虚拟副本 |
+| `ApplyPlan.lua`、`CopyPlan.lua` | 菜单与本地请求共用显影逻辑。核对目录、原片、版本及代表照，确认后仅修改与该原片关联的虚拟副本 |
+| `adobe_steps.py` | 从归一化方案投影步骤、手工建议和明确标注的自动动作，与原有报告和 CSV 一起发布 |
+| `CopyExport.lua`、`adobe_run.py` | 通过显影后虚拟副本输出 PNG。按渲染文件摘要、步骤内容和审片版本控制执行次序和续做 |
+| `scripts/adobe-connector.js` | 当前 Codex 对话调用已连接的 Adobe 工具，每次返回需实际检查的画面或异步任务进度。详见 [Adobe 执行说明](adobe-codex.md) |
 
 ## 版本和中断恢复
 

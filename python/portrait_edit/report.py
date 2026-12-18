@@ -6,6 +6,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .adobe_steps import ASSESSMENT, LABELS, build_steps
 
 _ICONS = {
     "flag": "M5 21V4q3-2 7 0t7 0v10q-3 2-7 0t-7 0",
@@ -176,7 +177,23 @@ def _photoshop_section(photos: list[dict]) -> str:
             f'{"".join(cards)}</section>')
 
 
-def _photo_detail(index: int, photo: dict, group_anchor: str) -> str:
+def _step_summary(photo):
+    if not photo:
+        return ""
+    parts = ['<details class="steps"><summary>查看修图步骤</summary>']
+    for key, title in (("lightroom", "Lightroom Classic"), ("photoshop", "Photoshop 精修")):
+        parts.append(f'<h4>{title}</h4>')
+        if key == "photoshop":
+            parts.append(f'<small>{ASSESSMENT[photo["photoshop_assessment"]]}</small>')
+        for step in photo[key]:
+            label = LABELS[step["action"]]
+            if "alternative_to" in step:
+                label += f' · 曝光 {step["options"]["exposure"]:+g}，与 {step["alternative_to"]} 二选一'
+            parts.append(f'<p><b>{step["id"]}　{label}</b><br>{_escape(step["instruction"])}</p>')
+    return "".join(parts) + "</details>"
+
+
+def _photo_detail(index: int, photo: dict, group_anchor: str, steps) -> str:
     targets = {"facial_skin": "面部皮肤", "iris_pupil": "虹膜和瞳孔",
                "hair": "头发", "background": "背景", "subject": "主体"}
     proposals = "".join(_local_proposal(local, targets.get(local["target"], local["target"]))
@@ -198,12 +215,13 @@ def _photo_detail(index: int, photo: dict, group_anchor: str) -> str:
 {_settings_table(photo)}
 <h4>局部精修建议{manual}</h4>
 {review}
+{_step_summary(steps.get(source))}
 <a class="back" href="#{group_anchor}">{_icon("up")}返回本组</a>
 </div>
 </article>"""
 
 
-def _group_section(number: int, group: dict, members: list) -> str:
+def _group_section(number: int, group: dict, members: list, steps) -> str:
     anchor = f"group-{number}"
     sequence = _sequence(members)
     label = f'同组连拍对照<span>{len(members)} 张输入预览</span>' if sequence else "单张审阅"
@@ -213,7 +231,7 @@ def _group_section(number: int, group: dict, members: list) -> str:
         representative = next((i for i, photo in members if photo.get("preview")), None)
         title = f'{_icon("flag")}查看代表照' if representative else "逐张审阅"
         jump = f'<a class="jump" href="#photo-{representative or members[0][0]}">{title}</a>'
-    details = "".join(_photo_detail(i, photo, anchor) for i, photo in members)
+    details = "".join(_photo_detail(i, photo, anchor, steps) for i, photo in members)
     return f"""<section id="{anchor}">
 <div class="contact">
 <div class="wrap sheet">
@@ -230,7 +248,7 @@ def _group_section(number: int, group: dict, members: list) -> str:
 </section>"""
 
 
-def _header(plan: dict, groups: dict, has_retouch: bool) -> str:
+def _header(plan: dict, groups: dict, has_retouch: bool, downloads: str) -> str:
     photos = plan["photos"]
     links = []
     if has_retouch:
@@ -255,17 +273,30 @@ def _header(plan: dict, groups: dict, has_retouch: bool) -> str:
 <span class="total">{len(photos)} 张照片<span>{len(groups)} 个风格组</span></span>
 {review}
 </div>
-{summary}{index}
+{summary}{index}{downloads}
 </header>"""
 
 
-def write_report(plan_path: str | Path, output_path: str | Path) -> Path:
+def write_report(plan_path: str | Path, output_path: str | Path, *, published_dir: Path | None = None) -> Path:
     plan = json.loads(Path(plan_path).read_text(encoding="utf-8-sig"))
+    steps, downloads = {}, ""
+    base = Path(plan_path).parent
+    if (plan.get("review_revision") and (base / "adobe-steps.json").is_file()
+            and (base / "adobe-steps.md").is_file()):
+        exported = json.loads((base / "adobe-steps.json").read_text("utf-8"))
+        if exported == build_steps(plan):
+            steps = {p["source_path"]: p for p in exported["photos"]}
+            root = (published_dir or base).resolve()
+            prompt = f"$portrait-batch-edit 仅预检 {root / 'adobe-steps.json'}，列出代表照和可用动作。不要创建副本或上传。"
+            downloads = f"""<nav class="index" aria-label="修图步骤">
+<a href="{_escape((root / 'adobe-steps.md').as_uri())}">中文步骤单</a>
+<a href="{_escape((root / 'adobe-steps.json').as_uri())}">Codex 步骤 JSON</a>
+<details><summary>复制预检指令</summary><code>{_escape(prompt)}</code></details></nav>"""
     groups = {g["id"]: g for g in plan["style_groups"]}
     members = {group_id: [] for group_id in groups}
     for index, photo in enumerate(plan["photos"], start=1):
         members[photo["style_group"]].append((index, photo))
-    sections = "".join(_group_section(i, group, members[group_id])
+    sections = "".join(_group_section(i, group, members[group_id], steps)
                        for i, (group_id, group) in enumerate(groups.items(), start=1))
     retouch = _photoshop_section(plan["photos"])
     warnings = "".join(f"<li>{_escape(w)}</li>" for w in plan.get("warnings", []))
@@ -288,7 +319,7 @@ def write_report(plan_path: str | Path, output_path: str | Path) -> Path:
 </style>
 </head>
 <body>
-{_header(plan, groups, bool(retouch))}
+{_header(plan, groups, bool(retouch), downloads)}
 <main>
 {sections}
 {retouch}
