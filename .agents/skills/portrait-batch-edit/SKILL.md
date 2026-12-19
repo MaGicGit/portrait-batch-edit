@@ -1,11 +1,17 @@
 ---
 name: portrait-batch-edit
-description: 从选片报告、CSV、JSON 或 Lightroom 星级 XMP 按指定星级或全部有星照片开始修图，也支持 Lightroom Classic 当前选区及已导入文件夹。逐张看图，生成 Lightroom 和 Photoshop 步骤，确认后通过虚拟副本和 Adobe 连接器分组试修、审片及续做。
+description: 从选片报告、CSV、JSON 或 XMP 选择星级，自动修图出片或只生成方案。支持选择 JPEG、WebP 质量和 PNG、TIFF 无损格式，Lightroom Classic 选区、文件夹和已有批次。逐张看图，经确认在虚拟副本打样、审片后批量显影，可单独授权 Adobe 试修。
 ---
 
 # Lightroom Classic 人像批量修图
 
-使用当前对话的图像查看能力（例如 `view_image`）进行视觉判断。Python 负责清单、联系表、校验和报告；Lua 插件负责 Lightroom 显影。视觉输入不可用时请用户附上预览图。本工作流无需 OpenAI API 或密钥。
+使用当前对话的图像查看能力（例如 `view_image`）进行视觉判断。Python 负责清单、联系表、校验、报告和成片编码。Lua 插件负责 Lightroom 显影。视觉输入不可用时请用户附上预览图。本工作流无需 OpenAI API 或密钥。
+
+## 自动出片
+
+从选片报告开始时，先按下方「从选片结果开始」的第 1～3 步统计。只看统计时就此停止。修图方式未指定时，在对话中让用户选择「自动出片，确认创建每组代表照虚拟副本」「只生成方案和报告」。同时提供未指定的星级、格式与质量选项。已指定的内容不重复询问。选择星级、说「全自动」或指定格式本身不代表同意创建副本，更不能代替审片。
+
+自动修图、成片导出、换格式、续做自动批次时，读项目根目录的 `docs/automatic.md`，按其中的 auto 命令执行。自动模式在统计后改用 auto start，跳过下面重复的导出、扫描与联系表命令。仍须按「看图与写方案」逐张查看预览，之后用 auto preview、auto finish 衔接，免去手选 CSV。向用户展示实际代表照并等明确认可。已完成批次仅换规格用 auto export。默认只执行本地 Lightroom 全局显影，局部与 Photoshop 建议单列。不要自行上传或把未完成的精修算入结果。
 
 ## 按步骤执行 Adobe 修图
 

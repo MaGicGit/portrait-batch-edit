@@ -1,0 +1,87 @@
+"""Report-to-delivery workflow. The active Codex conversation supplies the visual plan."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from . import adobe_run
+from .contact_sheets import make_contact_sheets
+from .delivery import export_final, output_settings
+from .formats import digest, load_json
+from .lightroom_export import export_lightroom
+from .plan import validate_and_export
+from .ratings import inspect_ratings, select_ratings
+from .scanner import scan_lightroom_manifest
+
+
+def start(source, *, stars=None, snapshot=None, source_root=None, rating_source="final", latest=False,
+          skip=(), workdir=None, file_format="jpeg", quality=None, destination=None):
+    settings = output_settings(file_format, quality, destination)
+    options = dict(stars=stars, source_root=source_root, rating_source=rating_source, latest=latest)
+    if stars is None or snapshot is None:
+        stats = inspect_ratings(source, **options)
+        if stats["status"] != "ready" or stars is None:
+            if stats["status"] == "ready":
+                stats["status"] = "choose_stars"
+            return {**stats, "output": settings}
+        snapshot = stats["snapshot"]
+    selection = select_ratings(source, snapshot=snapshot, skip=skip, **options)
+    lr = export_lightroom(workdir, selection=selection)
+    job = lr.parent
+    manifest = scan_lightroom_manifest(lr, job)
+    make_contact_sheets(manifest, job / "contact-sheets")
+    config = {"schema_version": "auto/1", "manifest_digest": digest(load_json(manifest)), "output": settings}
+    with (job / "auto.json").open("x", encoding="utf-8", newline="\n") as stream:
+        json.dump(config, stream, ensure_ascii=False, sort_keys=True, indent=2)
+    return {"status": "needs_visual_plan", "job": str(job), "manifest": str(manifest),
+            "index": str(job / "contact-sheets" / "index.json"), "plan": str(job / "ai-edit-plan.json"),
+            "photo_count": len(selection["photos"]), "composite_groups": selection["composite_groups"],
+            "skipped": selection["skipped"], "output": settings}
+
+
+def _settings(job, file_format=None, quality=None, destination=None):
+    config = job / "auto.json"
+    saved = {}
+    if config.exists():
+        data = load_json(config)
+        if (data.get("schema_version") != "auto/1"
+                or data.get("manifest_digest") != digest(load_json(job / "manifest.json"))):
+            raise ValueError("自动出片配置与本批清单不一致，请核对批次目录")
+        saved = data.get("output")
+        if not isinstance(saved, dict) or set(saved) != {"format", "quality", "destination"}:
+            raise ValueError("自动出片配置不完整，请检查 auto.json")
+    return output_settings(file_format, quality, destination, defaults=saved)
+
+
+def preview(job, *, confirmed=False):
+    job = Path(job).expanduser().resolve()
+    settings = _settings(job)
+    plan = job / "ai-edit-plan.json"
+    if not plan.is_file():
+        raise ValueError("请先在当前 Codex 对话逐张查看预览并生成 ai-edit-plan.json")
+    paths = validate_and_export(job / "manifest.json", plan, job / "output")
+    check = adobe_run.execute(job, "check")
+    if not check["lightroom_identity"]:
+        raise ValueError("缺少完整的 Lightroom 照片身份，请重新导出预览")
+    result = {"job": str(job), "output": settings, "plan_report": str(paths["report"]),
+              "photo_count": len(check["photos"]), "representatives": sum(p["preview"] for p in check["photos"]),
+              "develop_revision": check["develop_revision"]}
+    if not confirmed:
+        return {**result, "status": "awaiting_preview_confirmation"}
+    run = adobe_run.execute(job, "preview", confirmed=confirmed)
+    return {**result, "status": "awaiting_review", "run": run["run"], "comparison": run["report"]}
+
+
+def finish(job, run, *, reviewed=False, **options):
+    if not reviewed:
+        raise ValueError("请先查看本次代表照，明确认可本版效果并确认批量出片")
+    job = Path(job).expanduser().resolve()
+    settings = _settings(job, **options)
+    batch = adobe_run.execute(job, "batch", run=run, confirmed=reviewed)
+    return {**export_final(job, run, settings), "comparison": batch["report"]}
+
+
+def export(job, run, *, include_adobe=False, **options):
+    job = Path(job).expanduser().resolve()
+    return export_final(job, run, _settings(job, **options), include_adobe=include_adobe)

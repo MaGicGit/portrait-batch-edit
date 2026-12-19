@@ -8,7 +8,9 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+from portrait_edit import automatic
 from portrait_edit.cli import main
+from portrait_edit.delivery import output_settings
 from portrait_edit.ratings import inspect_ratings, select_ratings
 
 
@@ -58,6 +60,25 @@ class RatingTests(unittest.TestCase):
         source = source or self.html
         snapshot = inspect_ratings(source, **{k: v for k, v in options.items() if k != "skip"})["snapshot"]
         return select_ratings(source, stars=stars, snapshot=snapshot, **options)
+
+    def test_auto_requires_explicit_scope_and_valid_settings_before_lightroom(self):
+        with patch("portrait_edit.automatic.export_lightroom") as request:
+            stats = automatic.start(self.html, rating_source="user")
+            self.assertEqual((stats["status"], stats["rated"]), ("choose_stars", 2))
+            with self.assertRaisesRegex(ValueError, "快照"):
+                automatic.start(self.html, snapshot=stats["snapshot"], stars="4")
+            with self.assertRaisesRegex(ValueError, "没有命中"):
+                automatic.start(self.html, stars="3")
+            for fmt, quality in (("raw", None), ("jpeg", True), ("jpeg", 0), ("webp", 101),
+                                 ("jpeg", 72.5), ("png", 100), ("tiff", 80)):
+                with self.subTest(fmt=fmt, quality=quality), self.assertRaises(ValueError):
+                    automatic.start(self.html, stars="4", file_format=fmt, quality=quality)
+            with self.assertRaisesRegex(ValueError, "被文件占用"):
+                automatic.start(self.html, stars="4", destination=self.path)
+            request.assert_not_called()
+        self.assertEqual(output_settings("JPEG", 1)["quality"], 1)
+        self.assertEqual(output_settings("jpg", 100)["quality"], 100)
+        self.assertIsNone(output_settings("PNG")["quality"])
 
     def test_report_scope_no_pick_requirement_or_double_count(self):
         summary = inspect_ratings(self.path)

@@ -13,6 +13,7 @@ Codex 提示词 → Lightroom 按星级名单、指定选区或文件夹导出�
 | `ApplyPlan.lua`、`CopyPlan.lua` | 菜单与本地请求共用显影逻辑。核对目录、原片、版本及代表照，确认后仅修改与该原片关联的虚拟副本 |
 | `adobe_steps.py` | 从归一化方案投影步骤、手工建议和明确标注的自动动作，与原有报告和 CSV 一起发布 |
 | `CopyExport.lua`、`adobe_run.py` | 通过显影后虚拟副本输出 PNG。按渲染文件摘要、步骤内容和审片版本控制执行次序和续做 |
+| `automatic.py`、`delivery.py` | [自动出片](automatic.md)串联报告筛选、扫描、联系表和已有的 Lightroom 打样与审片流程。只从同次执行的两阶段已核验结果编码并回读成片。每次另存使用独立目录 |
 | `scripts/adobe-connector.js` | 当前 Codex 对话调用已连接的 Adobe 工具，每次返回需实际检查的画面或异步任务进度。详见 [Adobe 执行说明](adobe-codex.md) |
 
 ## 版本和中断恢复

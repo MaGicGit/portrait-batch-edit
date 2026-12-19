@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import tempfile
+from contextlib import contextmanager
 from itertools import count
 from pathlib import Path
 
@@ -90,7 +91,7 @@ def _read_manifest(folder, phase, steps, digest):
         path = Path(row["render_path"])
         if (not source or row["source_path"] != source["source_path"] or row["catalog_id"] != source["catalog_id"]
                 or row["digest"] != digest or row["copy_uuid"] in ids or not row["copy_uuid"]
-                or not row["copy_stamp"] or path.resolve().parent != folder / "rendered"
+                or not row["copy_stamp"] or path.parent != folder / "rendered" or path.resolve() != path
                 or not re.fullmatch(r"copy_\d{5,}\.png", path.name) or path in paths or not path.is_file()):
             raise ValueError("显影文件、版本或虚拟副本身份与本批次不符")
         ids.add(row["copy_uuid"])
@@ -220,6 +221,39 @@ def _queue(run, steps, renders, records, actions):
 def _verify_input(entry):
     if _image(Path(entry["input"])) != {"sha256": entry["sha256"], "size": entry["size"]}:
         raise ValueError("步骤输入的内容或尺寸已改变")
+
+
+@contextmanager
+def delivery_sources(job: Path, run: str, *, include_adobe: bool):
+    """Hold the run lock while encoding a complete, reviewed set of full-size images."""
+    steps, digest = verified_steps(job)
+    if not run or not _has_identity(steps):
+        raise ValueError("请指定具有完整 Lightroom 身份的执行批次")
+    folder = _run_path(job, run)
+    with _publication_lock(folder):
+        if not (folder / "batch.json").is_file():
+            raise ValueError("请先审阅代表照并确认批量显影，不能从预览直接出片")
+        renders = _load_phase(folder, "preview", steps, digest) + _load_phase(folder, "batch", steps, digest)
+        if len({r["copy_uuid"] for r in renders}) != len(renders):
+            raise ValueError("代表照与批量清单重复引用同一虚拟副本")
+        by_id = {r["uuid"]: dict(r, actions=[]) for r in renders}
+        if include_adobe:
+            path = folder / "results.json"
+            records = load_json(path) if path.exists() else {}
+            queue = _queue(folder, steps, renders, records, ACTIONS)
+            approved = {e["profile"] for e in queue if e["approved"]}
+            for entry in queue:
+                if entry["state"] == "skipped":
+                    continue
+                if entry["state"] != "done" or entry["profile"] not in approved:
+                    raise ValueError(f'Adobe 步骤未完成或试修尚未认可 {entry["source_path"]} · {entry["step"]["id"]}')
+                _verify_input(entry)
+                row = by_id[entry["uuid"]]
+                row.update(render_path=entry["output"], sha256=entry["output_sha256"])
+                row["actions"].append(entry["step"]["action"])
+        yield steps, by_id
+        if verified_steps(job) != (steps, digest):
+            raise ValueError("出片期间方案发生变化，请重新核对")
 
 
 def _accept_result(run, entry, result, records):

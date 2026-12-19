@@ -6,12 +6,15 @@ import json
 import os
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from itertools import count
 from pathlib import Path
 from unittest.mock import patch
 
 from PIL import Image
+from portrait_edit import automatic
 from portrait_edit.adobe_run import _render, _load_phase, execute
+from portrait_edit.cli import main
 from portrait_edit.lightroom_export import export_lightroom
 from portrait_edit.plan import BOUNDS, CSV_FIELDS, validate_and_export, verified_steps
 from portrait_edit.ratings import inspect_ratings, select_ratings
@@ -260,7 +263,7 @@ class LightroomWorkflow(unittest.TestCase):
     def with_plugin(self, fn, *args, **kwargs):
         handler = self.lua.execute((PLUGIN / "ExportRequest.lua").read_text("utf-8")).URLHandler
         def deliver(url):
-            self.assertIn("/copies/req-", url)
+            self.assertRegex(url, r"/(copies|export)/req-")
             handler(url)
             handler(url)
 
@@ -286,6 +289,170 @@ class LightroomWorkflow(unittest.TestCase):
             observation="散在小痘", instruction="整图试修", stop_when="保留毛孔",
             adobe_action=dict(action="remove_blemishes", scope="whole_image"))]
         self.compile_plan()
+
+    def auto_cli(self, *args):
+        out = io.StringIO()
+        with patch("sys.argv", ["portrait-edit", "auto", *map(str, args)]), redirect_stdout(out):
+            self.with_plugin(main)
+        return json.loads(out.getvalue())
+
+    def test_auto_report_to_final_uses_rendered_copies_and_saved_options(self):
+        self.rating_scope("all")
+        report = self.job / "report.html"
+        report.write_text("offline", "utf-8")
+        root = self.job / "成片, 输出"
+        stats = self.auto_cli("start", "--input", report)
+        self.assertEqual(stats["status"], "choose_stars")
+        self.assertEqual(stats["counts"]["5"], 2)
+        inputs = {Path(self.g.sourcePath(i)): Path(self.g.sourcePath(i)).read_bytes() for i in range(1, 4)}
+        prepared = self.auto_cli("start", "--input", report, "--snapshot", stats["snapshot"], "--stars", "5",
+                                 "--format", "JPG", "--quality", "83", "--destination", root)
+        job = Path(prepared["job"])
+        self.assertEqual(prepared["status"], "needs_visual_plan")
+        self.assertEqual(json.loads(Path(prepared["index"]).read_bytes())["photo_count"], 2)
+        self.assertFalse(root.exists())
+        with self.assertRaisesRegex(ValueError, "逐张"):
+            automatic.preview(job, confirmed=True)
+        # Supply the same JSON that the active conversation would write after inspecting these previews.
+        photos = json.loads(Path(prepared["manifest"]).read_bytes())["photos"]
+        self.assertEqual([p["uuid"] for p in photos], ["id-1", "id-3"])
+        self.plan["photos"] = [dict(source_path=p["source_path"], preview_path=p["preview_path"],
+                                    style_group="A", global_settings={"Exposure2012": i * 0.5})
+                               for i, p in enumerate(photos)]
+        self.plan["style_groups"] = self.plan["style_groups"][:1]
+        Path(prepared["plan"]).write_text(json.dumps(self.plan), "utf-8")
+        self.assertEqual(self.auto_cli("preview", "--job", job)["status"], "awaiting_preview_confirmation")
+        self.assertEqual(self.counts(), [0, 0, 0])
+        reviewed = self.auto_cli("preview", "--job", job, "--confirmed")
+        self.assertEqual(reviewed["status"], "awaiting_review")
+        self.assertTrue(Path(reviewed["comparison"]).is_file())
+        self.assertEqual(self.counts(), [1, 0, 0])
+        run = reviewed["run"]
+        with self.assertRaisesRegex(ValueError, "明确认可"):
+            automatic.finish(job, run)
+        with self.assertRaisesRegex(ValueError, "审阅代表照"):
+            automatic.export(job, run)
+        self.assertFalse(root.exists())
+        self.assertEqual(self.counts(), [1, 0, 0])
+        self.g.answer = "cancel"
+        with self.assertRaisesRegex(RuntimeError, "取消"):
+            self.with_plugin(automatic.finish, job, run, reviewed=True)
+        self.assertFalse(root.exists())
+        self.g.answer = "ok"
+        result = self.auto_cli("finish", "--job", job, "--run", run, "--reviewed")
+        self.assertEqual(self.counts(), [1, 0, 1])
+        self.assertEqual((result["status"], result["format"], result["quality"]), ("delivered", "jpeg", 83))
+        delivery = json.loads(Path(result["manifest"]).read_bytes())
+        folder = Path(result["directory"])
+        self.assertEqual(folder, root / "export-001" / "photos")
+        self.assertEqual(len(list(folder.iterdir())), 2)
+        self.assertEqual([p["representative"] for p in delivery["photos"]], [True, False])
+        self.assertEqual([p["uuid"] for p in delivery["photos"]], ["id-1", "id-3"])
+        for i, p in enumerate(delivery["photos"]):
+            path = folder / p["file_name"]
+            self.assertEqual(p["source_path"], self.g.sourcePath(1 + 2 * i))
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), p["sha256"])
+            with Image.open(path) as image:
+                self.assertEqual((image.format, image.size), ("JPEG", (20, 40)))
+                self.assertAlmostEqual(image.getpixel((0, 0))[0], 90 + i * 30, delta=3)
+        self.assertEqual(inputs, {p: p.read_bytes() for p in inputs})
+        repeat = self.auto_cli("export", "--job", job, "--run", run)
+        self.assertNotEqual(repeat["directory"], result["directory"])
+        self.assertEqual(Path(repeat["manifest"]).read_bytes(), Path(result["manifest"]).read_bytes())
+        alternate = self.auto_cli("export", "--job", job, "--run", run, "--format", "PNG")
+        self.assertIsNone(alternate["quality"])
+        self.assertEqual(Path(alternate["directory"]), root / "export-003" / "photos")
+        self.assertEqual(json.loads((job / "auto.json").read_bytes())["output"]["quality"], 83)
+        self.assertEqual(self.counts(), [1, 0, 1])
+
+    def test_auto_export_formats_quality_and_failure_recovery(self):
+        preview = self.with_plugin(automatic.preview, self.job, confirmed=True)
+        run = preview["run"]
+        with self.assertRaisesRegex(ValueError, "无损"):
+            self.with_plugin(automatic.finish, self.job, run, reviewed=True, file_format="png", quality=92)
+        self.assertEqual(self.counts(), [1, 0, 1])
+        with patch("portrait_edit.delivery._encode", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.with_plugin(automatic.finish, self.job, run, reviewed=True)
+        failed = self.job / "final/export-001"
+        self.assertTrue((failed / "photos.partial").is_dir())
+        self.assertFalse((failed / "photos").exists())
+        self.assertFalse((failed / "delivery.json").exists())
+        self.assertEqual(self.counts(), [1, 1, 1])
+        self.g.failRender = True
+        tables = []
+        for fmt, quality in (("jpeg", 30), ("jpg", 98), ("png", None), ("tif", None), ("webp", 85)):
+            options = () if quality is None else ("--quality", quality)
+            result = self.auto_cli("export", "--job", self.job, "--run", run, "--format", fmt, *options)
+            self.assertEqual((result["photo_count"], result["quality"]), (3, quality))
+            manifest = json.loads(Path(result["manifest"]).read_bytes())
+            self.assertEqual(len({p["file_name"] for p in manifest["photos"]}), 3)
+            for p in manifest["photos"]:
+                with Image.open(Path(result["directory"]) / p["file_name"]) as image:
+                    self.assertEqual(image.format, result["format"].upper())
+                    self.assertEqual(image.size, (20, 40))
+                    if image.format == "JPEG":
+                        tables.append(image.quantization)
+                    if image.format == "PNG":
+                        self.assertEqual(p["input_sha256"], p["sha256"])
+                    if image.format == "TIFF":
+                        self.assertEqual(image.info["compression"], "tiff_lzw")
+        self.assertNotEqual(tables[0], tables[3])
+        self.assertTrue((failed / "photos.partial").is_dir())
+        self.assertEqual(self.counts(), [1, 1, 1])
+
+    def test_auto_export_rejects_changed_render_or_plan(self):
+        self.adobe("preview", confirmed=True)
+        self.adobe("batch", confirmed=True)
+        folder = self.job / "runs/run-001"
+        for phase in ("preview", "batch"):
+            path = Path(json.loads((folder / (phase + ".json")).read_bytes())["photos"][0]["render_path"])
+            original = path.read_bytes()
+            Image.new("RGB", (20, 40), (2, 3, 4)).save(path)
+            with self.assertRaisesRegex(ValueError, "已更改"):
+                automatic.export(self.job, "run-001")
+            path.write_bytes(original)
+        self.plan["photos"][0]["global_settings"]["Exposure2012"] = 0.9
+        self.compile_plan()
+        with self.assertRaisesRegex(ValueError, "显影版本"):
+            automatic.export(self.job, "run-001")
+        self.assertFalse((self.job / "final").exists())
+
+    def test_auto_all_representatives_still_needs_review(self):
+        for i, p in enumerate(self.plan["photos"]):
+            p["style_group"] = str(i)
+        self.plan["style_groups"] = [dict(id=str(i), style_name="光线", rationale="测试") for i in range(3)]
+        self.compile_plan()
+        self.adobe("preview", confirmed=True)
+        self.assertEqual(self.counts(), [1, 1, 1])
+        with self.assertRaisesRegex(ValueError, "审阅代表照"):
+            automatic.export(self.job, "run-001")
+        result = self.with_plugin(automatic.finish, self.job, "run-001", reviewed=True)
+        self.assertEqual((result["photo_count"], result["quality"]), (3, 92))
+        self.assertEqual(self.counts(), [1, 1, 1])
+
+    def test_auto_export_adobe_requires_review_and_uses_last_verified_result(self):
+        self.adobe_plan()
+        task, = self.adobe("preview", confirmed=True)["queue"]
+        self.adobe("start", key=task["key"], confirmed=True)
+        png = self.job / "result.png"
+        Image.new("RGB", (20, 40), (151, 22, 8)).save(png)
+        self.adobe("done", key=task["key"], result=png)
+        self.adobe("batch", confirmed=True)
+        args = ("export", "--job", self.job, "--run", "run-001", "--format", "png")
+        self.assertEqual(self.auto_cli(*args)["adobe_count"], 0)
+        with self.assertRaisesRegex(ValueError, "尚未认可"):
+            automatic.export(self.job, "run-001", include_adobe=True)
+        queue = self.adobe("approve", key=task["key"], confirmed=True)["queue"]
+        self.adobe("skipped", key=queue[1]["key"], reason="unnecessary")
+        with self.assertRaisesRegex(ValueError, "未完成"):
+            automatic.export(self.job, "run-001", include_adobe=True)
+        self.adobe("skipped", key=queue[2]["key"], actions=["remove_blemishes"], reason="unnecessary")
+        result = self.auto_cli(*args, "--include-adobe")
+        self.assertEqual(result["adobe_count"], 1)
+        first = json.loads(Path(result["manifest"]).read_bytes())["photos"][0]
+        self.assertEqual(first["actions"], ["masked_tone"])
+        self.assertEqual((Path(result["directory"]) / first["file_name"]).read_bytes(), png.read_bytes())
 
     def test_adobe_queue_confirmations_result_verification_and_resume(self):
         self.adobe_plan()

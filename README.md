@@ -46,6 +46,24 @@ $portrait-batch-edit 这份选片报告只处理我手动打过星的照片。
 $portrait-batch-edit 按 D:\筛选\xmp 的星级，处理全部有星的照片，原片目录是 D:\摄影\外景人像。
 ```
 
+### 自动出片
+
+导入时在 Codex 中选择「自动出片」或「只生成方案和报告」。选自动出片时可以一起选星级、照片格式和质量，也可以直接说出要求。
+
+> $portrait-batch-edit 从 `D:\摄影\外景.选片` 最新报告自动出片，只修四星及以上。JPEG 质量 95，保存到 `D:\交付\外景`。确认每组创建一张代表照虚拟副本。
+
+Codex 导出预览、逐张看图并生成方案。确认创建代表照后，插件打样，Codex 给出实际显影对照。看过样片后回复「认可这版代表照，确认批量出片」，在 Lightroom 弹窗确认即可。随后自动完成其余照片的全局显影和整批成片导出，无需手选 CSV。局部蒙版与 Photoshop 手工建议仍单独列出，默认不上传照片。
+
+| 格式 | 质量 |
+| --- | --- |
+| JPEG（默认）、WebP | 可选 1～100 的整数，默认 92 |
+| PNG | 原样保留显影 PNG |
+| TIFF | 每通道 8 位，LZW 无损压缩 |
+
+不缩放画面。默认存到 `批次目录\final\export-001\photos`，自选父目录时存到其下的 `export-001\photos`。再次导出会新建编号目录。已完成的批次可以直接说「给这批再导出一版 WebP，质量 85」。执行命令、换格式和纳入已审 Adobe 结果见[自动出片与续做](docs/automatic.md)。
+
+### 星级与输入范围
+
 在 Codex 对话里选择星级。「四星」只取四星，「全部有星」包括一至五星。默认按报告最终星级统计，有人工评分时优先采用，否则沿用建议。精修推荐和交付名单不会限制星级筛选。可改星页面刚改过评分时，请先点「导出当前评分」。
 
 报告入口支持 `report.html`（需同次导出的 `results.json`）、`results.json`、`results.csv` 或导出目录。XMP 入口支持单个文件和目录，只覆盖实际读到的旁车，独立 JPEG 和 DNG 建议用报告。无需复制 XMP 或在 Lightroom 中重新读取元数据。配对的 RAW 和 JPEG 默认只修 RAW。
@@ -65,6 +83,8 @@ $portrait-batch-edit 按 D:\筛选\xmp 的星级，处理全部有星的照片�
 | `output\preview-plan.csv`、`output\apply-plan.csv` | 同一版本的两个 Lightroom 入口，需要放在同一目录 |
 | `output\report.html`、`output\local-adjustment-review.csv` | 中文审阅报告与逐张局部蒙版操作清单 |
 | `runs\run-001\comparison.html` | 进入试修后生成的输入、显影及 Adobe 实际结果对照。编号按批次内执行顺序递增 |
+| `auto.json` | 自动出片设置与所选批次的清单摘要，不包含授权 |
+| `final\export-001\photos\`、`delivery.json` | 导出的成片与单独存放的本机核对清单，含每张的原片路径、副本身份、尺寸和文件摘要 |
 
 报告首页可按风格组跳转，也可直接查看 Photoshop 候选和限幅复核项。连拍较多时可横向滚动，点击片名查看参数，点击照片打开大图。报告展示的是输入预览，最终效果请在 Lightroom 的代表照虚拟副本中检查。局部蒙版的选区名称、多人画面及检测失败时的处理见 [局部精修](docs/local-masks.md)。
 

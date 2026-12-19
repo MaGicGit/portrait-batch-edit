@@ -3,15 +3,17 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
+import sys
 
-from . import adobe_run
-
-from .scanner import scan_folder, scan_lightroom_manifest
+from . import adobe_run, automatic
 from .contact_sheets import make_contact_sheets
+from .delivery import ALIASES, EXTENSIONS
 from .lightroom_export import export_lightroom
 from .plan import validate_and_export
 from .ratings import inspect_ratings, select_ratings
 from .report import write_report
+from .scanner import scan_folder, scan_lightroom_manifest
 
 
 def _rating_options(parser):
@@ -21,9 +23,52 @@ def _rating_options(parser):
     parser.add_argument("--stars", help="Exact levels, e.g. 4, 4,5 or all (1 through 5)")
 
 
+def _output_options(parser, *, default=None):
+    parser.add_argument("--format", dest="file_format", default=default, type=str.lower,
+                        choices=(*EXTENSIONS, *ALIASES), help="成片格式，默认 JPEG")
+    parser.add_argument("--quality", type=int, help="JPEG 或 WebP 质量 1～100，默认 92。PNG、TIFF 请省略")
+    parser.add_argument("--destination", help="成片父目录，每次新建 export-编号/photos，默认在批次的 final 下")
+
+
+def _auto_commands(sub):
+    auto = sub.add_parser("auto", help="从选片报告自动准备、打样、审片后批量出片")
+    stages = auto.add_subparsers(required=True)
+    start = stages.add_parser("start", help="选择星级和成片规格，导出预览并准备联系表")
+    start.set_defaults(handler=automatic.start)
+    start.add_argument("--input", dest="source", required=True, help="选片报告、导出目录、CSV、JSON 或 XMP")
+    _rating_options(start)
+    start.set_defaults(rating_source="final")
+    start.add_argument("--snapshot", help="核对之前展示的 inspect-ratings 快照")
+    start.add_argument("--skip", nargs=2, action="append", default=[], metavar=("ID", "REASON"))
+    start.add_argument("--workdir", help="新的或空的工作目录")
+    _output_options(start, default="jpeg")
+
+    preview = stages.add_parser("preview", help="校验当前对话生成的方案，用户确认后创建代表照")
+    preview.set_defaults(handler=automatic.preview)
+    preview.add_argument("--job", required=True)
+    preview.add_argument("--confirmed", action="store_true", help="用户已明确确认创建代表照虚拟副本")
+    for name, handler, help_text in (("finish", automatic.finish, "审片认可后批量显影并导出成片"),
+                                     ("export", automatic.export, "从已完成的批次另存成片，无需重做显影")):
+        stage = stages.add_parser(name, help=help_text)
+        stage.set_defaults(handler=handler)
+        stage.add_argument("--job", required=True)
+        stage.add_argument("--run", required=True, help="已审的执行编号，如 run-001")
+        _output_options(stage)
+        if name == "finish":
+            stage.add_argument("--reviewed", action="store_true", help="用户已看过并明确认可本版代表照，确认批量")
+        else:
+            stage.add_argument("--include-adobe", action="store_true", help="采用已通过审片的 Adobe 步骤结果")
+
+
 def main() -> None:
+    # On Windows Python otherwise uses the local ANSI code page for a PowerShell JSON pipe.
+    if os.name == "nt" and "PYTHONIOENCODING" not in os.environ:
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure") and not stream.isatty():
+                stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="portrait-edit", description="Codex + Lightroom Classic portrait editing utilities")
     sub = parser.add_subparsers(dest="command", required=True)
+    _auto_commands(sub)
 
     p_scan = sub.add_parser("scan", help="Scan a folder of rendered images and RAW filenames")
     p_scan.add_argument("--input", required=True)
@@ -74,7 +119,14 @@ def main() -> None:
     adobe.add_argument("--reason", choices=adobe_run.REASONS)
 
     args = parser.parse_args()
-    if args.command == "adobe":
+    if args.command == "auto":
+        try:
+            options = {k: v for k, v in vars(args).items() if k not in ("command", "handler")}
+            data = args.handler(**options)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, csv.Error) as exc:
+            parser.exit(1, f"自动出片未完成\n{exc}\n")
+        print(json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False))
+    elif args.command == "adobe":
         try:
             data = adobe_run.execute(args.job, args.command_name, run=args.run, actions=args.actions,
                                      key=args.key, confirmed=args.confirmed, result=args.result, reason=args.reason)
