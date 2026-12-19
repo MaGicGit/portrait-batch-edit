@@ -75,6 +75,7 @@ def preflight(steps):
             "lightroom_identity": _has_identity(steps),
             "photos": [{"source_path": p["source_path"], "uuid": p["uuid"], "preview": p["preview"],
                         "style_group": p["style_group"], "assessment": p["photoshop_assessment"],
+                        "desktop": [s for s in p["photoshop"] if s["executor"] == "photoshop"],
                         "adobe": [s for s in p["photoshop"] if s["executor"] == "adobe"],
                         "manual": [s["id"] for s in p["photoshop"] if s["executor"] == "manual"]}
                        for p in steps["photos"]]}
@@ -224,18 +225,30 @@ def _verify_input(entry):
 
 
 @contextmanager
-def delivery_sources(job: Path, run: str, *, include_adobe: bool):
-    """Hold the run lock while encoding a complete, reviewed set of full-size images."""
+def render_session(job: Path, run: str, *, require_batch: bool):
+    """Lock and verify the same Lightroom handoff for local edits and final encoding."""
     steps, digest = verified_steps(job)
     if not run or not _has_identity(steps):
         raise ValueError("请指定具有完整 Lightroom 身份的执行批次")
     folder = _run_path(job, run)
     with _publication_lock(folder):
-        if not (folder / "batch.json").is_file():
+        complete = (folder / "batch.json").is_file()
+        if require_batch and not complete:
             raise ValueError("请先审阅代表照并确认批量显影，不能从预览直接出片")
-        renders = _load_phase(folder, "preview", steps, digest) + _load_phase(folder, "batch", steps, digest)
+        renders = _load_phase(folder, "preview", steps, digest)
+        if complete:
+            renders += _load_phase(folder, "batch", steps, digest)
         if len({r["copy_uuid"] for r in renders}) != len(renders):
             raise ValueError("代表照与批量清单重复引用同一虚拟副本")
+        yield steps, folder, renders, complete
+        if verified_steps(job) != (steps, digest):
+            raise ValueError("处理期间方案发生变化，请重新核对")
+
+
+@contextmanager
+def delivery_sources(job: Path, run: str, *, include_adobe: bool):
+    """Hold the run lock while encoding a complete, reviewed set of full-size images."""
+    with render_session(job, run, require_batch=True) as (steps, folder, renders, _):
         by_id = {r["uuid"]: dict(r, actions=[]) for r in renders}
         if include_adobe:
             path = folder / "results.json"
@@ -252,8 +265,6 @@ def delivery_sources(job: Path, run: str, *, include_adobe: bool):
                 row.update(render_path=entry["output"], sha256=entry["output_sha256"])
                 row["actions"].append(entry["step"]["action"])
         yield steps, by_id
-        if verified_steps(job) != (steps, digest):
-            raise ValueError("出片期间方案发生变化，请重新核对")
 
 
 def _accept_result(run, entry, result, records):
@@ -307,7 +318,7 @@ STATES = {"ready": "待执行", "running": "处理中，请勿重发", "waiting_
           "review": "需复核", "skipped": "已跳过", "done": "已完成"}
 
 
-def _comparison(run, steps, renders, queue):
+def _comparison(run, steps, renders, queue, *, desktop=None):
     escape = html.escape
     parts = ['<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>显影与试修对照</title>',
              '<meta name="viewport" content="width=device-width,initial-scale=1">',
@@ -326,6 +337,16 @@ def _comparison(run, steps, renders, queue):
                      f'<p>{escape(p["source_path"])}</p><div>')
         captions = [("输入预览", p["preview_path"]), ("Lightroom 显影", r["render_path"])]
         notes = []
+        if desktop is not None:
+            item = desktop[p["uuid"]]
+            notes.append(item["label"])
+            if item.get("output"):
+                captions.append(("Photoshop · " + item["label"], item["output"]))
+                captions.append(("局部对照 · 左为显影", item["proof"]))
+            notes.extend(f'{s["id"]} {s["location"]} · {s["observation"]} · {s["stop_when"]}'
+                         for s in item["steps"])
+            if item.get("error"):
+                notes.append(item["error"])
         for e in tasks.get(p["uuid"], []):
             step = e["step"]
             if e.get("output"):
@@ -336,12 +357,14 @@ def _comparison(run, steps, renders, queue):
             url = escape(Path(path).as_uri())
             parts.append(f'<a href="{url}"><img loading="lazy" src="{url}" alt="{label}">{label}</a>')
         parts.append("</div>")
+        if desktop is not None and item.get("psd"):
+            parts.append(f'<p><a href="{escape(Path(item["psd"]).as_uri())}">打开分层 PSD</a></p>')
         notes.extend(f'{s["id"]} {LABELS[s["action"]]} · {s["location"]}　{s["instruction"]}'
                      for s in p["photoshop"] if s["executor"] == "manual")
         parts.extend(f"<p>{escape(n)}</p>" for n in notes)
         parts.append("</section>")
     parts.append("</html>")
-    path = run / "comparison.html"
+    path = run / ("photoshop.html" if desktop is not None else "comparison.html")
     _write(path, "\n".join(parts))
     return str(path)
 

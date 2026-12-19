@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import adobe_run
+from . import adobe_run, photoshop_run
 from .contact_sheets import make_contact_sheets
 from .delivery import export_final, output_settings
 from .formats import digest, load_json
@@ -54,7 +54,7 @@ def _settings(job, file_format=None, quality=None, destination=None):
     return output_settings(file_format, quality, destination, defaults=saved)
 
 
-def preview(job, *, confirmed=False):
+def preview(job, *, confirmed=False, photoshop=False):
     job = Path(job).expanduser().resolve()
     settings = _settings(job)
     plan = job / "ai-edit-plan.json"
@@ -67,21 +67,35 @@ def preview(job, *, confirmed=False):
     result = {"job": str(job), "output": settings, "plan_report": str(paths["report"]),
               "photo_count": len(check["photos"]), "representatives": sum(p["preview"] for p in check["photos"]),
               "develop_revision": check["develop_revision"]}
+    if photoshop:
+        missing = [p["source_path"] for p in check["photos"] if p["assessment"] == "missing"]
+        if missing:
+            raise ValueError("请逐张看图并补齐 photoshop_review，尚未评估 " + "、".join(missing))
+        result["photoshop_planned"] = sum(bool(p["desktop"]) for p in check["photos"])
     if not confirmed:
         return {**result, "status": "awaiting_preview_confirmation"}
     run = adobe_run.execute(job, "preview", confirmed=confirmed)
+    if photoshop:
+        return {**result, **photoshop_run.execute(job, run["run"], apply=True)}
     return {**result, "status": "awaiting_review", "run": run["run"], "comparison": run["report"]}
 
 
-def finish(job, run, *, reviewed=False, **options):
+def finish(job, run, *, reviewed=False, photoshop=False, **options):
     if not reviewed:
         raise ValueError("请先查看本次代表照，明确认可本版效果并确认批量出片")
     job = Path(job).expanduser().resolve()
     settings = _settings(job, **options)
+    photoshop_run.before_batch(job, run, photoshop)
     batch = adobe_run.execute(job, "batch", run=run, confirmed=reviewed)
+    if photoshop:
+        state = photoshop_run.execute(job, run, apply=True, batch=True)
+        if state["status"] != "ready_for_export":
+            return {**state, "output": settings}
+        batch["report"] = state["comparison"]
     return {**export_final(job, run, settings), "comparison": batch["report"]}
 
 
-def export(job, run, *, include_adobe=False, **options):
+def export(job, run, *, include_adobe=False, lightroom_only=False, **options):
     job = Path(job).expanduser().resolve()
-    return export_final(job, run, _settings(job, **options), include_adobe=include_adobe)
+    return export_final(job, run, _settings(job, **options), include_adobe=include_adobe,
+                        lightroom_only=lightroom_only)

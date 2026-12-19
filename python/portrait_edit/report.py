@@ -191,7 +191,12 @@ def _photoshop_section(photos: list[dict]) -> str:
         for review in reviews:
             fields = (("位置", review["location"]), ("观察依据", review["observation"]),
                       ("操作", review["instruction"]), ("停手条件", review["stop_when"]))
-            suggestions.append(_proposal(decisions[review["decision"]], fields))
+            label = decisions[review["decision"]]
+            if "photoshop_action" in review:
+                action = review["photoshop_action"]
+                label = LABELS[action["action"]] + "（拟执行）"
+                fields += (("目标 / 取样", f'{action["target"]} / {action["sample"]}，半径为短边的 {action["radius"]:.2%}'),)
+            suggestions.append(_proposal(label, fields))
         cards.append(f'<article>{_thumbnail(photo)}<div>'
                      f'<h3><a href="#photo-{index}">{_escape(Path(source).name)}</a></h3>'
                      f'<small>{_escape(source)}</small><ol>{"".join(suggestions)}</ol></div></article>')
@@ -201,6 +206,9 @@ def _photoshop_section(photos: list[dict]) -> str:
         summary = f"<p>还有 {missing} 张照片尚无结构化评估。</p>"
     elif not cards:
         summary = "<p>本批已评估，暂无 Photoshop 精修建议。</p>"
+    planned = sum(any("photoshop_action" in item for item in p.get("photoshop_review", [])) for p in photos)
+    if planned:
+        summary += f"<p>其中 {planned} 张计划在本机点修。修后需检查纹理和边界，未通过的照片保留显影图。</p>"
     return (f'<section class="retouch wrap" id="retouch"><h2>Photoshop 精修候选 · {len(cards)} 张</h2>{summary}'
             f'{"".join(cards)}</section>')
 

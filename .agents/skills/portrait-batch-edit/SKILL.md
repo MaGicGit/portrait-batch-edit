@@ -1,6 +1,6 @@
 ---
 name: portrait-batch-edit
-description: 从选片报告、CSV、JSON 或 XMP 选择星级，自动修图出片或只生成方案。支持选择 JPEG、WebP 质量和 PNG、TIFF 无损格式，Lightroom Classic 选区、文件夹和已有批次。逐张看图，经确认在虚拟副本打样、审片后批量显影，可单独授权 Adobe 试修。
+description: 从选片报告、CSV、JSON 或 XMP 选择星级，自动修图出片或只生成方案。支持选择 JPEG、WebP 质量和 PNG、TIFF 无损格式，Lightroom Classic 选区、文件夹和已有批次。逐张看图判断是否需要 Photoshop 精修，必要时自动调用本机 Photoshop 点修并检查结果。经确认在虚拟副本打样、审片后批量显影，可单独授权 Adobe 试修。
 ---
 
 # Lightroom Classic 人像批量修图
@@ -11,13 +11,21 @@ description: 从选片报告、CSV、JSON 或 XMP 选择星级，自动修图出
 
 从选片报告开始时，先按下方「从选片结果开始」的第 1～3 步统计。只看统计时就此停止。修图方式未指定时，在对话中让用户选择「自动出片，确认创建每组代表照虚拟副本」「只生成方案和报告」。同时提供未指定的星级、格式与质量选项。已指定的内容不重复询问。选择星级、说「全自动」或指定格式本身不代表同意创建副本，更不能代替审片。
 
-自动修图、成片导出、换格式、续做自动批次时，读项目根目录的 `docs/automatic.md`，按其中的 auto 命令执行。自动模式在统计后改用 auto start，跳过下面重复的导出、扫描与联系表命令。仍须按「看图与写方案」逐张查看预览，之后用 auto preview、auto finish 衔接，免去手选 CSV。向用户展示实际代表照并等明确认可。已完成批次仅换规格用 auto export。默认只执行本地 Lightroom 全局显影，局部与 Photoshop 建议单列。不要自行上传或把未完成的精修算入结果。
+自动修图、成片导出、换格式、续做自动批次时，读项目根目录的 `docs/automatic.md`，按其中的 auto 命令执行。自动模式在统计后改用 auto start，跳过下面重复的导出、扫描与联系表命令。仍须按「看图与写方案」逐张查看预览，之后用 auto preview、auto finish 衔接，免去手选 CSV。向用户展示实际代表照并等明确认可。已完成批次仅换规格用 auto export。自动出片默认由当前对话按需调用本机 Photoshop。只做 Lightroom 时省略本机点修。不要自行上传或把未完成的精修算入结果。
+
+## 自动判断和执行本机 Photoshop 精修
+
+用户要求自动精修、按需使用 Photoshop 或自动出片时，读项目根目录的 `docs/photoshop.md`。从当前选区、已导入文件夹开始时，按本 Skill 的导出与扫描步骤取得清单和联系表，再接 auto preview。仅要求方案或预检时不执行点修。只换格式时沿用既有版本。
+
+1. 在当前对话逐张打开预览。按交付尺寸先判断干扰，再放大核实，给每张填写 photoshop_review。无须修补用空数组。不能可靠定位或可能是个人特征时保留或写 check_original。需要像素修复时写 retouch，只有目标明确且附近能取到同光同材质纹理的小瑕疵才按文档逐点添加 photoshop_action。多个候选尽量选有代表性的可修照片打样。不得用评分、文件名、默认坐标、他片坐标或脚本代替视觉判断。
+2. 在 auto preview 和 auto finish 都加 --photoshop。只在明确获准创建虚拟副本后传 --confirmed。按返回的 photoshop 条目，用 view_image 实际查看每张 inspect 的 input、output 和 proof。核对位置、肤质、光影和停手条件，逐张由当前对话执行 auto photoshop --accept 或 --reject。无需让用户挑选点位或逐张决定。失败时保留显影图和现场，说明待办，不得上传替代。
+3. 展示已核验的代表照、对照页和待复核项。等待用户实际审片并明确认可本版、确认批量后才传 --reviewed。批量后继续逐张核验，ready_for_export 时自动执行 auto export。只有 delivered 才报告出片，列明点修、保留、未采用和待人工复核的照片，并提供成片、对照页和分层 PSD 位置。
 
 ## 按步骤执行 Adobe 修图
 
 若用户请求导出详细修图步骤、预检、按步骤试修、使用 Adobe 或续做，请先读项目根目录的 `docs/adobe-codex.md`。用户给出 `output/adobe-steps.json` 时向上两级找到批次目录。已有方案直接校验或预检，不重跑原片预览。只请求导出时运行 validate 后交付中文步骤单、JSON 和报告，到此为止。
 
-在新方案中显式标注保留项的 `intent: preserve`。要试调整个背景时在对应 local_adjustments 条目上写结构化 adobe_action。仅将适合整图处理的临时瑕疵标注为整图祛瑕候选。确认前只生成建议，不上传。不得在 check_original、精确仿制、指定单个瑕疵或仅限一人的建议上添加自动动作。工具使用范围、参数和例子见上述文档。
+在新方案中显式标注保留项的 `intent: preserve`。要试调整个背景时在对应 local_adjustments 条目上写结构化 adobe_action。仅将适合整图处理的临时瑕疵标注为整图祛瑕候选。确认前只生成建议，不上传。不得在 check_original、精确仿制、指定单个瑕疵或仅限一人的建议上添加 adobe_action。本机点修是独立路线。工具使用范围、参数和例子见上述文档。
 
 执行时按文档运行 adobe check、preview、queue 等命令和 `scripts/adobe-connector.js` 的分步调用。所有确认来自用户，先在 Lightroom 确认生成代表照并审片，再放行同版批量。仅在获准范围内将指定副本的显影导出图提供给 Adobe。每次实际看图后再继续。未完成或不可用的步骤如实列出，禁止把计划和本地模拟说成真实修图结果。
 

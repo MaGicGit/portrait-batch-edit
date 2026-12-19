@@ -317,6 +317,31 @@ class WorkflowTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "photoshop_review"):
                     self.export()
 
+    def test_desktop_patches_are_explicit_and_never_develop_or_cloud_actions(self):
+        item = self.data["photos"][0]
+        before = self.export()["apply_csv"].read_bytes()
+        action = dict(action="clone_patch", target=[0.41, 0.52], sample=[0.44, 0.52], radius=0.004)
+        item["photoshop_review"] = [dict(photoshop_item(), photoshop_action=action)]
+        files = self.export()
+        self.assertEqual(before, files["apply_csv"].read_bytes())
+        task, = json.loads(files["adobe_steps"].read_bytes())["photos"][0]["photoshop"]
+        self.assertEqual(task["executor"], "photoshop")
+        self.assertEqual(task["target"], action["target"])
+        for name in ["report", "adobe_markdown"]:
+            self.assertIn("邻近取样点修", files[name].read_text("utf-8"))
+        for change in (dict(target=[0.5]), dict(radius=0.1), dict(radius=True), dict(action="run_script"),
+                       dict(target=[-0.2, 0.45]), dict(sample=action["target"]), dict(command="run")):
+            item["photoshop_review"] = [dict(photoshop_item(), photoshop_action={**action, **change})]
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.export()
+        valid = dict(photoshop_item(), photoshop_action=action)
+        cloud = dict(action="remove_blemishes", scope="whole_image")
+        for reviews in ([dict(valid, decision="check_original")], [dict(valid, adobe_action=cloud)],
+                        [valid, dict(photoshop_item(), adobe_action=cloud)], [valid] * 13):
+            item["photoshop_review"] = reviews
+            with self.assertRaises(ValueError):
+                self.export()
+
     def test_adobe_steps_include_all_reviews_and_do_not_change_develop(self):
         photos = self.data["photos"]
         previous = self.export()

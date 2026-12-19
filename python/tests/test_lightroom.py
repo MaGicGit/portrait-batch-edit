@@ -454,6 +454,116 @@ class LightroomWorkflow(unittest.TestCase):
         self.assertEqual(first["actions"], ["masked_tone"])
         self.assertEqual((Path(result["directory"]) / first["file_name"]).read_bytes(), png.read_bytes())
 
+    def desktop_plan(self):
+        for i, photo in enumerate(self.plan["photos"]):
+            photo["photoshop_review"] = []
+            if i < 2:
+                photo["photoshop_review"].append(dict(
+                    decision="retouch", location="背景", observation="孤立灰点", instruction="取旁边的墙面",
+                    stop_when="看不到重复图案", photoshop_action=dict(
+                        action="clone_patch", target=[0.4 + 0.1*i, 0.5], sample=[0.44 + 0.1*i, 0.5], radius=0.005)))
+        self.compile_plan()
+        return ("--job", self.job, "--run", "run-001")
+
+    def mock_desktop_render(self, row, preview, steps, folder):
+        self.assertNotEqual(row["render_path"], preview)
+        self.assertEqual(len(steps), 1)
+        self.assertEqual(steps[0]["executor"], "photoshop")
+        png, psd, proof = folder / "retouch.png", folder / "retouch.psd", folder / "proof.png"
+        Image.new("RGB", tuple(row["size"]), (122, 17, 16)).save(png)
+        psd.write_bytes(b"mock layered file")
+        proof.write_bytes(png.read_bytes())
+        return {key: hashlib.sha256(path.read_bytes()).hexdigest()
+                for key, path in (("sha256", png), ("psd_sha256", psd), ("proof_sha256", proof))}
+
+    def test_photoshop_review_gates_separate_preview_and_batch_and_use_verified_png(self):
+        args = self.desktop_plan()
+        with patch("portrait_edit.photoshop.render", side_effect=self.mock_desktop_render) as render:
+            self.assertEqual(self.auto_cli("preview", "--job", self.job, "--photoshop")["photoshop_planned"], 2)
+            render.assert_not_called()
+            preview = self.auto_cli("preview", "--job", self.job, "--confirmed", "--photoshop")
+            self.assertEqual(preview["status"], "needs_photoshop_check")
+            self.assertEqual(preview["counts"], {"inspect": 1, "keep": 1})
+            first = preview["photoshop"][0]
+            self.assertEqual(first["source_path"], self.g.sourcePath(1))
+            self.assertIn("打开分层 PSD", Path(preview["comparison"]).read_text("utf-8"))
+            with self.assertRaisesRegex(ValueError, "尚未完成对照"):
+                self.with_plugin(automatic.finish, self.job, "run-001", reviewed=True, photoshop=True)
+            with self.assertRaisesRegex(ValueError, "保留 --photoshop"):
+                self.with_plugin(automatic.finish, self.job, "run-001", reviewed=True)
+            self.assertEqual(self.counts(), [1, 0, 1])
+            review = self.auto_cli("photoshop", *args, "--accept", first["check_key"])
+            self.assertEqual(review["status"], "awaiting_review")
+            self.auto_cli("photoshop", *args, "--apply")
+            self.assertEqual(render.call_count, 1)
+            with self.assertRaisesRegex(ValueError, "明确认可"):
+                self.with_plugin(automatic.finish, self.job, "run-001", photoshop=True)
+            batch = self.auto_cli("finish", *args, "--reviewed", "--photoshop")
+            self.assertEqual(self.counts(), [1, 1, 1])
+            self.assertEqual(batch["status"], "needs_photoshop_check")
+            self.assertEqual(render.call_count, 2)
+            second = batch["photoshop"][1]
+            self.assertEqual(second["source_path"], self.g.sourcePath(2))
+            self.assertNotEqual(second["check_key"], first["check_key"])
+            with self.assertRaisesRegex(ValueError, "尚未完成对照"):
+                automatic.export(self.job, "run-001")
+            self.assertFalse((self.job / "final").exists())
+            result = self.auto_cli("photoshop", *args, "--reject", second["check_key"])
+            self.assertEqual(result["status"], "ready_for_export")
+            final = self.auto_cli("export", *args, "--format", "png")
+            self.assertEqual((final["photoshop_count"], final["adobe_count"]), (1, 0))
+            photos = json.loads(Path(final["manifest"]).read_bytes())["photos"]
+            self.assertEqual([p["photoshop"]["state"] for p in photos], ["accepted", "rejected", "keep"])
+            self.assertEqual([p["actions"] for p in photos], [["clone_patch"], [], []])
+            for p, original in zip(photos, [first["output"], second["input"], batch["photoshop"][2]["input"]]):
+                self.assertEqual((Path(final["directory"]) / p["file_name"]).read_bytes(), Path(original).read_bytes())
+            self.assertEqual(render.call_count, 2)
+            self.assertEqual(self.auto_cli("export", *args)["photoshop_count"], 1)
+            Path(first["output"]).write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "点修结果"):
+                automatic.export(self.job, "run-001")
+            self.assertNotIn("photoshop_count", self.auto_cli("export", *args, "--lightroom-only"))
+
+    def test_photoshop_never_executes_missing_empty_manual_or_check_original(self):
+        with patch("portrait_edit.photoshop.render") as render:
+            with self.assertRaisesRegex(ValueError, "尚未评估"):
+                self.with_plugin(automatic.preview, self.job, confirmed=True, photoshop=True)
+            self.assertEqual(self.counts(), [0, 0, 0])
+            for photo, decision in zip(self.plan["photos"], ["check_original", "retouch", None]):
+                photo["photoshop_review"] = [dict(decision=decision, location="皮肤", observation="不确定",
+                    instruction="Photoshop 去痘", stop_when="保留细节")] if decision else []
+            self.compile_plan()
+            preview = self.auto_cli("preview", "--job", self.job, "--confirmed", "--photoshop")
+            self.assertEqual(preview["status"], "awaiting_review")
+            done = self.auto_cli("finish", "--job", self.job, "--run", "run-001", "--photoshop", "--reviewed")
+            self.assertEqual(done["status"], "delivered")
+            self.assertEqual(done["photoshop_states"], {"keep": 1, "manual": 2})
+            render.assert_not_called()
+
+    def test_photoshop_failed_retry_and_changed_recipe_cannot_reuse_a_check(self):
+        args = self.desktop_plan()
+        with patch("portrait_edit.photoshop.render", side_effect=RuntimeError("host unavailable")):
+            failed = self.auto_cli("preview", "--job", self.job, "--confirmed", "--photoshop")
+        self.assertEqual(failed["status"], "photoshop_incomplete")
+        from portrait_edit.photoshop_run import execute as desktop
+        old_key = failed["photoshop"][0]["check_key"]
+        with self.assertRaisesRegex(ValueError, "尚无可采用"):
+            desktop(self.job, "run-001", accept=[old_key])
+        with patch("portrait_edit.photoshop.render", side_effect=self.mock_desktop_render):
+            retry = self.auto_cli("photoshop", *args, "--apply")["photoshop"][0]
+            self.assertNotEqual(retry["check_key"], old_key)
+            self.auto_cli("photoshop", *args, "--accept", retry["check_key"])
+            self.plan["photos"][0]["photoshop_review"][0]["photoshop_action"]["radius"] = 0.007
+            self.compile_plan()
+            with self.assertRaisesRegex(ValueError, "重新试修"):
+                self.with_plugin(automatic.finish, self.job, "run-001", reviewed=True, photoshop=True)
+            changed = self.auto_cli("photoshop", *args, "--apply")["photoshop"][0]
+            self.assertEqual(changed["state"], "inspect")
+            self.assertNotEqual(changed["output"], retry["output"])
+            self.assertTrue(Path(retry["output"]).is_file())
+            with self.assertRaisesRegex(ValueError, "已失效"):
+                desktop(self.job, "run-001", accept=[retry["check_key"]])
+
     def test_adobe_queue_confirmations_result_verification_and_resume(self):
         self.adobe_plan()
         self.assertTrue(self.adobe("check")["lightroom_identity"])

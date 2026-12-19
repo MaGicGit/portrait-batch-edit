@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from collections import Counter
 from pathlib import Path
 
 from PIL import Image, features
 
 from .adobe_run import _allocate, _hash_file, delivery_sources
+from .photoshop_run import enabled_for, use_results
 
 EXTENSIONS = {"jpeg": "jpg", "png": "png", "tiff": "tif", "webp": "webp"}
 ALIASES = {"jpg": "jpeg", "tif": "tiff"}
@@ -86,12 +88,16 @@ def _encode(row, target, fmt, quality):
     return checksum
 
 
-def export_final(job: Path, run: str, settings: dict, *, include_adobe=False):
+def export_final(job: Path, run: str, settings: dict, *, include_adobe=False, lightroom_only=False):
     """Publish only after every image, including each representative, has passed verification."""
     job = Path(job).expanduser().resolve()
     fmt, quality = settings["format"], settings["quality"]
     parent = Path(settings["destination"]) if settings["destination"] else job / "final"
     with delivery_sources(job, run, include_adobe=include_adobe) as (steps, sources):
+        session = job / "runs" / run
+        desktop = not include_adobe and not lightroom_only and enabled_for(session)
+        if desktop:
+            use_results(session, steps, sources)
         for row in sources.values():
             if _hash_file(Path(row["render_path"])) != row["sha256"]:
                 raise ValueError(f'显影图或 Adobe 结果已更改 {row["source_path"]}')
@@ -107,12 +113,16 @@ def export_final(job: Path, run: str, settings: dict, *, include_adobe=False):
             checksum = _encode(row, partial / filename, fmt, quality)
             photos.append({**{k: row[k] for k in ("source_path", "catalog_id", "uuid", "copy_uuid",
                                                    "copy_stamp", "size", "actions")},
+                           **({"photoshop": row["photoshop"]} if desktop else {}),
                            "representative": photo["preview"], "style_group": photo["style_group"],
                            "input_sha256": row["sha256"], "file_name": filename, "sha256": checksum})
 
     summary = {"schema_version": "delivery/1", "run": run, "format": fmt, "quality": quality,
                "develop_revision": steps["develop_revision"], "review_revision": steps["review_revision"],
-               "photo_count": len(photos), "adobe_count": sum(bool(p["actions"]) for p in photos)}
+               "photo_count": len(photos), "adobe_count": sum(bool(p["actions"]) for p in photos) if include_adobe else 0}
+    if desktop:
+        counts = Counter(p["photoshop"]["state"] for p in photos)
+        summary.update(photoshop_count=counts["accepted"], photoshop_states=dict(counts))
     pending = folder / "delivery.json.partial"
     with pending.open("x", encoding="utf-8", newline="\n") as stream:
         json.dump({**summary, "photos": photos}, stream, ensure_ascii=False, sort_keys=True, indent=2)

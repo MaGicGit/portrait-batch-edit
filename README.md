@@ -52,7 +52,15 @@ $portrait-batch-edit 按 D:\筛选\xmp 的星级，处理全部有星的照片�
 
 > $portrait-batch-edit 从 `D:\摄影\外景.选片` 最新报告自动出片，只修四星及以上。JPEG 质量 95，保存到 `D:\交付\外景`。确认每组创建一张代表照虚拟副本。
 
-Codex 导出预览、逐张看图并生成方案。确认创建代表照后，插件打样，Codex 给出实际显影对照。看过样片后回复「认可这版代表照，确认批量出片」，在 Lightroom 弹窗确认即可。随后自动完成其余照片的全局显影和整批成片导出，无需手选 CSV。局部蒙版与 Photoshop 手工建议仍单独列出，默认不上传照片。
+Codex 导出预览、逐张看图并生成方案。确认创建代表照后，插件打样，Codex 给出实际显影和点修对照。看过样片后回复「认可这版代表照，确认批量出片」，在 Lightroom 弹窗确认即可。随后自动处理其余照片并导出成片，无需手选 CSV。Lightroom 局部蒙版仍单独列出。默认不上传照片。
+
+### 让大模型判断哪些照片需要 Photoshop
+
+> $portrait-batch-edit 帮我把 Lightroom 当前选区自动出片。逐张判断，必要时用本机 Photoshop 精修，保留皮肤纹理。确认每组创建一张代表照虚拟副本。
+
+自动出片时，当前 Codex 对话会先看每一张预览。无需修补的照片直接使用 Lightroom 显影图。临时痘点、衣物绒屑、背景污点等干扰能准确定位，且附近有同光、同材质的纹理时，Codex 会指定修补点和取样点，调用 Windows 上的 Photoshop 桌面版逐点修补。每个点单独成层，保留原始显影图。首次调用可能启动 Photoshop。
+
+Codex 逐张对比显影图、点修结果和原尺寸局部。未通过的版本不会进入成片。痣、雀斑、难以判断的斑点和复杂轮廓保留或列给人工复核。想跳过 Photoshop 时说「只用 Lightroom」。[本机点修流程与限制](docs/photoshop.md)列出了执行参数和中断后的处理方法。
 
 | 格式 | 质量 |
 | --- | --- |
@@ -83,6 +91,7 @@ Codex 导出预览、逐张看图并生成方案。确认创建代表照后，�
 | `output\preview-plan.csv`、`output\apply-plan.csv` | 同一版本的两个 Lightroom 入口，需要放在同一目录 |
 | `output\report.html`、`output\local-adjustment-review.csv` | 中文审阅报告与逐张局部蒙版操作清单 |
 | `runs\run-001\comparison.html` | 进入试修后生成的输入、显影及 Adobe 实际结果对照。编号按批次内执行顺序递增 |
+| `runs\run-001\photoshop.html`、`photoshop.json` | 本机点修对照和逐张执行记录。每次点修在独立的 `photoshop-001\` 等目录保存分层 PSD、全尺寸 PNG 和局部对照 |
 | `auto.json` | 自动出片设置与所选批次的清单摘要，不包含授权 |
 | `final\export-001\photos\`、`delivery.json` | 导出的成片与单独存放的本机核对清单，含每张的原片路径、副本身份、尺寸和文件摘要 |
 
@@ -111,7 +120,7 @@ $job = "$HOME\PortraitBatchEdit\jobs\session-001"
 
 > 已检查并认可这版代表照的显影和背景试修。批量按各自的方案显影，允许 $adobe 处理同组其余需要调背景的显影导出图。
 
-项目技能在当前对话调用 Adobe 连接器。首版可试调整个背景的曝光，以及单独授权的整图自动祛瑕。精准仿制、指定单个瑕疵和纹理重建列在手工清单。Adobe 结果为独立 PNG，保留 Lightroom 虚拟副本。真实运行依赖 Lightroom Classic、更新后的插件、可用的 Adobe 连接器和该会话允许的素材传入及保存方式。详见 [执行与恢复说明](docs/adobe-codex.md)。
+项目技能在当前对话调用 Adobe 连接器。可试调整个背景的曝光，以及单独授权的整图自动祛瑕。指定单个瑕疵可走[本机点修](docs/photoshop.md)，复杂纹理重建列在手工清单。Adobe 结果为独立 PNG，保留 Lightroom 虚拟副本。真实运行依赖 Lightroom Classic、更新后的插件、可用的 Adobe 连接器和该会话允许的素材传入及保存方式。详见 [执行与恢复说明](docs/adobe-codex.md)。
 
 ## 单独运行 Python
 

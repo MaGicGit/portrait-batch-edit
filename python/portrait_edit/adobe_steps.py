@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 import re
 from pathlib import Path
 
@@ -27,7 +28,7 @@ SLIDER_ORDER = {k: i for i, k in enumerate(SLIDERS)}
 LABELS = {"apply_develop": "全局显影 · Lightroom 虚拟副本", "preserve": "保留原状",
           "local_suggestion": "局部蒙版 · 手工建议，未应用", "check_original": "原片 1:1 复核 · 禁止自动修复",
           "retouch": "Photoshop 手工精修", "masked_tone": "Adobe 试调背景 · 需授权",
-          "remove_blemishes": "Adobe 整图祛瑕 · 需单独授权"}
+          "remove_blemishes": "Adobe 整图祛瑕 · 需单独授权", "clone_patch": "本机 Photoshop · 邻近取样点修"}
 DETAILS = {"location": "位置", "observation": "观察依据", "instruction": "操作", "stop_when": "停手条件"}
 IDENTITY = ("source_path", "preview_path", "catalog_id", "uuid", "develop_stamp", "style_group", "preview")
 ASSESSMENT = {"missing": "尚未评估 Photoshop 候选", "empty": "已评估，无 Photoshop 修补候选",
@@ -61,7 +62,9 @@ def _photo_steps(photo):
                               "仅对通过检查的背景蒙版试调。无法确认选区时转人工，禁止调整全图。"}))
     for item in photo.get("photoshop_review", []):
         step = {k: item[k] for k in (*DETAILS, "decision")}
-        if "adobe_action" in item:
+        if "photoshop_action" in item:
+            step.update(executor="photoshop", **item["photoshop_action"])
+        elif "adobe_action" in item:
             step.update(executor="adobe", **item["adobe_action"])
         else:
             step.update(executor="manual", action=item["decision"])
@@ -69,6 +72,14 @@ def _photo_steps(photo):
     actions = [s["action"] for s in ps if s["executor"] == "adobe"]
     if len(set(actions)) != len(actions):
         raise ValueError(f"{photo['source_path']} · 同一张照片不能重复指定同一 Adobe 自动操作")
+    patches = [s for s in ps if s["executor"] == "photoshop"]
+    if patches:
+        if "remove_blemishes" in actions or len(patches) > 12:
+            raise ValueError("每张最多点修 12 处，不能同时指定整图祛瑕")
+        for step in patches:
+            if (step["target"] == step["sample"] or
+                    not all(math.isfinite(v) for v in (*step["target"], *step["sample"], step["radius"]))):
+                raise ValueError("Photoshop 修补和取样坐标须有效且不同")
     for i, step in enumerate(ps, 1):
         step["id"] = f"P{i}"
     status = "missing" if "photoshop_review" not in photo else "reviewed" if photo["photoshop_review"] else "empty"
@@ -100,7 +111,9 @@ def _number(value):
 
 def _step_lines(step):
     label = LABELS[step["action"]]
-    if "target" in step:
+    if step["action"] == "clone_patch":
+        label += f' · 目标 {step["target"]}，取样 {step["sample"]}，半径为短边的 {step["radius"]:.2%}'
+    elif "target" in step:
         label += " · " + TARGETS[step["target"]]
     yield f"#### {step['id']}　{label}\n"
     for key, title in DETAILS.items():

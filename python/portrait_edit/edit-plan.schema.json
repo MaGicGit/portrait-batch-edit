@@ -3,6 +3,21 @@
   "title": "Portrait Batch Edit Plan",
   "$defs": {
     "reviewText": { "type": "string", "pattern": "\\S" },
+    "point": {
+      "type": "array", "minItems": 2, "maxItems": 2,
+      "items": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 }
+    },
+    "clonePatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "target", "sample", "radius"],
+      "properties": {
+        "action": { "const": "clone_patch" },
+        "target": { "$ref": "#/$defs/point" },
+        "sample": { "$ref": "#/$defs/point" },
+        "radius": { "type": "number", "minimum": 0.0005, "maximum": 0.01 }
+      }
+    },
     "backgroundTone": {
       "type": "object",
       "additionalProperties": false,
@@ -180,13 +195,15 @@
               "required": ["decision", "location", "observation", "instruction", "stop_when"],
               "properties": {
                 "adobe_action": { "$ref": "#/$defs/blemishes" },
+                "photoshop_action": { "$ref": "#/$defs/clonePatch" },
                 "decision": { "enum": ["retouch", "check_original"] },
                 "location": { "$ref": "#/$defs/reviewText" },
                 "observation": { "$ref": "#/$defs/reviewText" },
                 "instruction": { "$ref": "#/$defs/reviewText" },
                 "stop_when": { "$ref": "#/$defs/reviewText" }
               },
-              "if": { "required": ["adobe_action"] },
+              "not": { "required": ["adobe_action", "photoshop_action"] },
+              "if": { "anyOf": [{ "required": ["adobe_action"] }, { "required": ["photoshop_action"] }] },
               "then": { "properties": { "decision": { "const": "retouch" } } },
               "additionalProperties": false
             }

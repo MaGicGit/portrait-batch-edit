@@ -36,7 +36,9 @@ $job = $start.job
 
 按实际选择替换 `$choice`。例如 PNG 用 `@('--format','png')`，指定工作目录再加 `--workdir`。命令已完成预览导出、扫描、联系表和索引。直接调用 `auto start --input 路径` 时，缺少星级只会返回统计和 `choose_stars` 或待解决的来源问题，不启动 Lightroom。指定星级并省略快照时，命令自行统计并核对当前快照。对话里已展示过统计就传入当时的 `--snapshot`。
 
-按 Skill 的「看图与写方案」打开 `$start.index` 中的每张联系表和每张预览，逐张检查，写入 `$start.plan`。仅当前 Codex 对话负责图像判断。无可读预览时报告原因，禁止用默认参数假装已看图。自动出片默认只执行 Lightroom 全局显影，局部蒙版与 Photoshop 建议单列。
+按 Skill 的「看图与写方案」打开 `$start.index` 中的每张联系表和每张预览，逐张检查，写入 `$start.plan`。仅当前 Codex 对话负责图像判断。无可读预览时报告原因，禁止用默认参数假装已看图。
+
+**自动出片默认接入[按需 Photoshop 点修](photoshop.md)。** 接下来按该文档完成逐张评估、打样、对照、审片和出片。处理当前选区、已导入文件夹或已有工作目录时，按 Skill 获取清单、联系表和逐张方案后也能进入这一步。用户只要 Lightroom、只要 Adobe 连接器或续做原来的纯显影批次时，使用下方不带 `--photoshop` 的命令。
 
 ### 2. 生成代表照并停下审片
 
@@ -73,4 +75,6 @@ $final
 & $pythonBin -X utf8 -m portrait_edit.cli auto export --job $job --run $run --format webp --quality 88
 ```
 
-如用户还要求 Adobe 局部精修，按 [Adobe 执行说明](adobe-codex.md)单独授权、审片和完成队列。用 `adobe batch` 完成该路线的批量显影，待 Adobe 步骤就绪后再用 `auto export --include-adobe` 出片。每类操作的同组试修须已认可，所有标注的动作须已完成或明确登记跳过。使用各片最后通过核对的结果，未执行动作的照片保留 Lightroom 显影。此选项只读本地结果，不会授权或触发上传。省略该选项导出 Lightroom 版本。
+本机点修批次默认采用已核验的 Photoshop 结果。要单独另存 Lightroom 显影版用 `auto export --lightroom-only`。
+
+如用户还要求 Adobe 连接器精修，按 [Adobe 执行说明](adobe-codex.md)单独授权、审片和完成队列。用 `adobe batch` 完成该路线的批量显影，待 Adobe 步骤就绪后再用 `auto export --include-adobe` 出片。每类操作的同组试修须已认可，所有标注的动作须已完成或明确登记跳过。使用各片最后通过核对的结果，未执行动作的照片保留 Lightroom 显影。此选项只读本地结果，不会授权或触发上传，也不会叠加本机点修结果。
