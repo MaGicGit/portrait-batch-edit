@@ -12,9 +12,13 @@ local function newPhoto(id, path, master, name)
         return fields[key]
     end
     function p:getFormattedMetadata(key) assert(key == "copyName"); return self.name end
-    function p:checkPhotoAvailability() return true end
+    function p:checkPhotoAvailability() return not self.offline end
     function p:getDevelopSettings() return clone(self.settings) end
-    function p:requestJpegThumbnail(w,h,cb) cb(jpegBytes); return {} end
+    function p:requestJpegThumbnail(w,h,cb)
+        thumbnailCount = (thumbnailCount or 0) + 1
+        cb(jpegBytes)
+        return {}
+    end
     function p:applyDevelopSettings(settings)
         assert(self.master and catalog.writing, "write to master or outside gate")
         if failApply then failApply=false; error("simulated write failure") end

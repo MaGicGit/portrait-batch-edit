@@ -14,6 +14,7 @@ from PIL import Image
 from portrait_edit.adobe_run import _render, _load_phase, execute
 from portrait_edit.lightroom_export import export_lightroom
 from portrait_edit.plan import BOUNDS, CSV_FIELDS, validate_and_export, verified_steps
+from portrait_edit.ratings import inspect_ratings, select_ratings
 from portrait_edit.scanner import scan_lightroom_manifest
 
 try:
@@ -129,6 +130,132 @@ class LightroomWorkflow(unittest.TestCase):
             rows = list(csv.DictReader(stream))
         self.assertEqual([r["source_path"] for r in rows], [self.g.sourcePath(1), self.g.sourcePath(2)])
         self.assertEqual(self.counts(), [0, 1, 0])
+
+    def rating_scope(self, stars="5", skip=()):
+        report = self.job / "results.json"
+        rows = []
+        root = Path(self.g.sourceFolder)
+        for i in range(1, 4):
+            path = Path(self.g.sourcePath(i))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists():
+                path.write_bytes(b"mock catalog source")
+            rows.append({"id": f"P{i}", "files": [path.relative_to(root).as_posix()],
+                         "stars": 4 if i == 2 else 5, "user_stars": 5 if i == 1 else None})
+        report.write_text(json.dumps({"source": str(root), "photos": rows}), "utf-8")
+        return select_ratings(report, snapshot=inspect_ratings(report)["snapshot"], stars=stars, skip=skip)
+
+    def test_ratings_target_exact_paths_and_resume_after_new_snapshot(self):
+        self.lua.execute('c=import("LrApplication").activeCatalog(); c:setSelectedPhotos(c:findPhotoByUuid("id-2"), {})')
+        selection = self.rating_scope()
+        self.g.thumbnailCount = 0
+        path = self.request_export(selection=selection)
+        self.assertEqual(self.g.thumbnailCount, 2)
+        self.assertEqual(self.lua.eval("c:getTargetPhoto().uuid"), "id-2")
+        self.assertEqual(self.counts(), [0, 0, 0])
+        job = path.parent
+        self.assertEqual(json.loads((job / "selection.json").read_bytes()), selection)
+        # A change to the source report cannot redirect an in-progress edit.
+        (self.job / "results.json").write_text("{}", "utf-8")
+        manifest = scan_lightroom_manifest(path, job)
+        photos = json.loads(manifest.read_bytes())["photos"]
+        self.assertEqual([p["uuid"] for p in photos], ["id-1", "id-3"])
+        self.assertEqual([p["culling"]["id"] for p in photos], ["P1", "P3"])
+        self.assertTrue(all(p["current_settings"]["Texture"] == 3 for p in photos))
+        plan = job / "ai-edit-plan.json"
+        items = [{"source_path": p["source_path"], "preview_path": p["preview_path"],
+                  "style_group": "A", "global_settings": {}, "culling": {"id": "fake"}} for p in photos]
+        plan.write_text(json.dumps({"schema_version": "1.0", "photos": items,
+                                    "style_groups": self.plan["style_groups"][:1]}), "utf-8")
+        outputs = validate_and_export(manifest, plan, job / "output")
+        report = outputs["report"].read_text("utf-8")
+        self.assertIn("报告最终星级 · 5 星 · 命中 2 张", report)
+        self.assertIn("选片 P1 · 5 星 · 人工评分", report)
+        self.assertIn("选片 P3 · 5 星 · 建议评分", report)
+        self.assertNotIn("fake", report)
+        with outputs["apply_csv"].open(encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(list(rows[0]), CSV_FIELDS)
+        self.assertEqual([r["source_path"] for r in rows], [self.g.sourcePath(1), self.g.sourcePath(3)])
+        self.assertEqual(self.counts(), [0, 0, 0])
+        changed = json.loads(manifest.read_bytes())
+        changed["photos"][0]["culling"]["stars"] = 1
+        manifest.write_text(json.dumps(changed), "utf-8")
+        with self.assertRaisesRegex(ValueError, "批次清单"):
+            validate_and_export(manifest, plan, job / "output")
+
+    def test_rating_preflight_checks_entire_catalog_before_first_thumbnail(self):
+        self.lua.execute('''c=import("LrApplication").activeCatalog()
+            c:findPhotoByUuid("id-2").offline=true
+            c:findPhotoByUuid("id-3").path="moved.ARW"''')
+        self.g.thumbnailCount = 0
+        out = self.job / "核对异常"
+        with self.assertRaises(RuntimeError) as exc:
+            self.request_export(workdir=out, selection=self.rating_scope("all"))
+        self.assertIn("P2 · 原片离线", str(exc.exception))
+        self.assertIn("P3 · 未导入", str(exc.exception))
+        self.assertEqual(self.g.thumbnailCount, 0)
+        self.assertFalse((out / "previews").exists())
+        self.assertFalse((out / "lightroom-manifest.csv").exists())
+        self.assertEqual(self.counts(), [0, 0, 0])
+        reasons = [("P2", "离线"), ("P3", "未导入")]
+        retry = self.request_export(selection=self.rating_scope("all", skip=reasons))
+        self.assertEqual(self.g.thumbnailCount, 1)
+        manifest = json.loads(scan_lightroom_manifest(retry, retry.parent).read_bytes())
+        self.assertEqual([s["reason"] for s in manifest["selection"]["skipped"]], ["离线", "未导入"])
+        self.assertEqual(manifest["photos"][0]["uuid"], "id-1")
+
+    def test_ratings_refuse_video_copy_duplicate_empty_or_mixed_request(self):
+        self.g.thumbnailCount = 0
+        self.lua.execute('''c=import("LrApplication").activeCatalog()
+            c:findPhotoByUuid("id-1").video=true
+            c:findPhotoByUuid("id-3").master=c:findPhotoByUuid("id-2")''')
+        scope = self.rating_scope()
+        with self.assertRaisesRegex(RuntimeError, "虚拟副本或视频"):
+            self.request_export(selection=scope)
+        self.lua.execute('''c:findPhotoByUuid("id-1").video=false
+            c:findPhotoByUuid("id-3").master=nil
+            c:findPhotoByUuid("id-3").localIdentifier=1''')
+        with self.assertRaisesRegex(RuntimeError, "重复引用"):
+            self.request_export(selection=scope)
+        with self.assertRaises(ValueError):
+            self.request_export(selection=scope, source_folder=self.g.sourceFolder)
+        with self.assertRaises(ValueError):
+            self.request_export(selection={**scope, "photos": []})
+        self.assertEqual(self.g.thumbnailCount, 0)
+
+    def test_culling_handoff_rejects_missing_extra_duplicate_changed_or_swapped_sources(self):
+        path = self.request_export(selection=self.rating_scope())
+        with path.open(encoding="utf-8", newline="") as f:
+            a, b = list(csv.DictReader(f))
+        for rows in ([a], [a, b, {**a, "source_path": self.g.sourcePath(2)}],
+                     [{**a, "source_path": b["source_path"]}, {**b, "source_path": a["source_path"]}],
+                     [a, {**b, "uuid": a["uuid"]}], [a, {**b, "selection_digest": "0" * 64}],
+                     [a, {**b, "preview_path": a["preview_path"]}],
+                     [a, {**b, "catalog_id": "other"}], [a, {**b, "source_path": a["source_path"]}]):
+            with path.open("w", encoding="utf-8", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=a)
+                writer.writeheader()
+                writer.writerows(rows)
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                scan_lightroom_manifest(path, path.parent)
+            self.assertFalse((path.parent / "manifest.json").exists())
+
+    def test_old_plugin_rejects_ratings_request_instead_of_exporting_current_selection(self):
+        def legacy(url):
+            request = Path(self.g.requestHome) / "PortraitBatchEdit/requests" / url.rsplit("/", 1)[1]
+            pending = request / "pending.csv"
+            with pending.open(encoding="utf-8", newline="") as f:
+                row, = csv.DictReader(f)
+            self.assertNotIn("source_folder", row)
+            self.assertEqual(row["scope"], "paths")
+            (request / "error.txt").write_text("无效的预览请求", "utf-8")
+            pending.rename(request / "failed")
+
+        with patch.object(Path, "home", return_value=Path(self.g.requestHome)), \
+             patch("portrait_edit.lightroom_export._open_lightroom", side_effect=legacy):
+            with self.assertRaisesRegex(RuntimeError, "重新载入"):
+                export_lightroom(selection=self.rating_scope())
 
     def with_plugin(self, fn, *args, **kwargs):
         handler = self.lua.execute((PLUGIN / "ExportRequest.lua").read_text("utf-8")).URLHandler

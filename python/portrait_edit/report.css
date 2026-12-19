@@ -49,6 +49,9 @@ header p { margin-top: .85rem; }
 .index a { color: var(--iris); font-weight: 550; }
 summary { color: var(--iris); cursor: pointer; }
 .index code { display: block; user-select: all; max-width: 50em; }
+.selection { margin-top: .9rem; font-size: .94rem; }
+.selection ul { margin: .2rem 0; padding-left: 1.3rem; }
+.culling { display: block; color: var(--iris); font-weight: 550; }
 .steps { margin: 1.4rem 0; padding: 1rem; background: var(--mount); }
 .steps p { margin-top: .7rem; }
 

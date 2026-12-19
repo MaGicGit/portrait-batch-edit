@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import csv
+import json
 import os
 import tempfile
 import time
 from itertools import count
 from pathlib import Path
+
+from .formats import digest
+from .scanner import read_lightroom_manifest
 
 
 def _new_workdir(workdir: str | Path | None, base: Path) -> Path:
@@ -74,24 +78,50 @@ def _wait_for_export(request: Path, job: Path, *, copies=False) -> Path:
         time.sleep(0.5)
 
 
-def export_lightroom(workdir: str | Path | None = None, source_folder: str | Path | None = None) -> Path:
+def export_lightroom(workdir: str | Path | None = None, source_folder: str | Path | None = None,
+                     *, selection: dict | None = None) -> Path:
     base = Path.home() / "PortraitBatchEdit"
     folder = ""
+    if selection is not None:
+        if source_folder is not None or not selection.get("photos") or selection.get("schema_version") != "selection/1":
+            raise ValueError("星级筛选名单不能为空或与文件夹同时使用")
     if source_folder is not None:
         if not str(source_folder).strip():
             raise ValueError("请指定原片目录的路径")
         folder = str(Path(source_folder).expanduser().absolute())
     job = _new_workdir(workdir, base)
+    if selection is not None:
+        with (job / "selection.json").open("x", encoding="utf-8", newline="\n") as stream:
+            json.dump(selection, stream, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False)
     inbox = base / "requests"
     inbox.mkdir(parents=True, exist_ok=True)
     # Only control files live here. All JPEGs and the manifest belong to the job.
     with tempfile.TemporaryDirectory(dir=inbox, prefix="req-") as temp:
         request = Path(temp)
+        if selection is not None:
+            stamp = digest(selection)
+            with (request / "targets.csv").open("x", encoding="utf-8", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(("selection_id", "source_path"))
+                writer.writerows((p["id"], p["source_path"]) for p in selection["photos"])
         with (request / "pending.csv").open("x", encoding="utf-8", newline="") as stream:
             writer = csv.writer(stream)
-            writer.writerow(("workdir", "source_folder"))
-            writer.writerow((str(job), folder))
-        return _wait_for_export(request, job)
+            if selection is None:
+                writer.writerow(("workdir", "source_folder"))
+                writer.writerow((str(job), folder))
+            else:
+                # No source_folder column: old plug-ins reject this instead of exporting the selection.
+                writer.writerow(("workdir", "scope", "target_count", "selection_digest"))
+                writer.writerow((str(job), "paths", len(selection["photos"]), stamp))
+        try:
+            manifest = _wait_for_export(request, job)
+        except RuntimeError as exc:
+            if selection is not None and any(s in str(exc) for s in ("无效的预览请求", "无效的导出请求")):
+                raise RuntimeError("请更新并重新载入 Portrait Batch Edit 插件后再按星级导出") from exc
+            raise
+        if selection is not None:
+            read_lightroom_manifest(manifest, stamp)
+        return manifest
 
 
 def request_copies(out: Path, dest: Path, phase: str, digest: str, revision: str, reviewed: list) -> Path:

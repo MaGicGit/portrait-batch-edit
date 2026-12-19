@@ -1,9 +1,10 @@
 # 工作流与数据边界
 
-Codex 提示词 → Lightroom 导出指定选区或文件夹的原片预览 → Python 生成清单与带编号的联系表 → 当前 Codex 对话看图并编写 JSON → Python 校验并发布两份 CSV → Lightroom 生成每组代表照 → 用户确认 → Lightroom 续做其余虚拟副本。
+Codex 提示词 → Lightroom 按星级名单、指定选区或文件夹导出原片预览 → Python 生成清单与带编号的联系表 → 当前 Codex 对话看图并编写 JSON → Python 校验并发布两份 CSV → 用户确认后 Lightroom 生成每组代表照 → 用户审片认可 → Lightroom 续做其余虚拟副本。
 
 | 模块 | 职责 |
 | --- | --- |
+| `rating_sources.py`、`ratings.py` | 只读解析选片导出、CSV 和 XMP，根据用户指定的星级固定原片名单。见[按星级开始修图](culling-rating-design.md) |
 | `lightroom_export.py`、`ExportRequest.lua` | 通过 Lightroom 的 URLHandler 投递本机请求编号，从临时请求文件读取选片范围和工作目录，向 Codex 返回完成、取消或失败结果 |
 | `PreviewExport.lua`、`NewFiles.lua` | 自动请求和手动菜单共用导出逻辑。Windows 中文路径使用一个本机 PowerShell 进程按批写入，路径和二进制数据经标准输入传递。使用新文件模式，核对写入字节数后发布清单 |
 | `scanner.py`、`contact_sheets.py` | 解析 Lightroom 或文件夹输入；索引保留每格到源照片的映射 |

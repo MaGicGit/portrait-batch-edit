@@ -50,7 +50,47 @@ function PreviewExport.photos(catalog, sourceFolder)
     return photos
 end
 
-local function writePreviews(context, catalog, photos, root, runningRequest, write)
+local function pathKey(path)
+    if WIN_ENV then return path:gsub("/", "\\"):lower() end
+    return path
+end
+
+-- Resolve the complete list before requesting any JPEG. Never change the user's selection.
+function PreviewExport.byPaths(catalog, targets)
+    local photos, errors, seen, uuids = {}, {}, {}, {}
+    for _, row in ipairs(targets) do
+        local path = row.source_path
+        assert(path and LrPathUtils.isAbsolute(path) and row.selection_id and row.selection_id ~= "",
+               "无效的选片编号或原片路径")
+        local photo = catalog:findPhotoByPath(path)
+        local reason
+        if not photo then
+            reason = "未导入当前目录"
+        elseif photo:getRawMetadata("isVirtualCopy") or photo:getRawMetadata("isVideo") then
+            reason = "虚拟副本或视频"
+        elseif pathKey(photo:getRawMetadata("path")) ~= pathKey(path) then
+            reason = "原片路径不符"
+        elseif not photo:checkPhotoAvailability() then
+            reason = "原片离线"
+        else
+            local uuid = photo:getRawMetadata("uuid")
+            if not uuid or not uuid:match("^[%w%-_]+$") then
+                reason = "原片 UUID 无效"
+            elseif seen[photo.localIdentifier] or uuids[uuid] then
+                reason = "重复引用原片"
+            else
+                seen[photo.localIdentifier], uuids[uuid] = true, true
+                photos[#photos + 1] = photo
+            end
+        end
+        if reason then errors[#errors + 1] = row.selection_id .. " · " .. reason .. " · " .. path end
+    end
+    assert(#photos > 0 and #errors == 0, "请求 " .. #targets .. " 张，可用 " .. #photos ..
+           " 张，未导出预览\n" .. table.concat(errors, "\n"))
+    return photos
+end
+
+local function writePreviews(context, catalog, photos, root, runningRequest, write, targets, selectionDigest)
     local previewDir = LrPathUtils.child(root, "previews")
     local manifest = LrPathUtils.child(root, "lightroom-manifest.csv")
     assert(not LrFileUtils.exists(manifest) and not LrFileUtils.exists(previewDir),
@@ -68,16 +108,30 @@ local function writePreviews(context, catalog, photos, root, runningRequest, wri
     table.sort(keys)
     local header = {"local_identifier", "uuid", "source_path", "file_name", "preview_path",
                     "width", "height", "captured_at", "file_format", "catalog_id", "develop_stamp"}
+    if targets then
+        header[#header + 1] = "selection_digest"
+        header[#header + 1] = "selection_id"
+    end
     for _, key in ipairs(keys) do header[#header + 1] = "base_" .. key end
     local lines = {table.concat(header, ",")}
     local catalogId = Develop.digest(catalog:getPath())
     for i, photo in ipairs(photos) do
         if canceled() then return end
+        local function checkTarget()
+            if targets then
+                local expected = targets[i].source_path
+                assert(pathKey(photo:getRawMetadata("path")) == pathKey(expected)
+                       and not photo:getRawMetadata("isVirtualCopy") and not photo:getRawMetadata("isVideo")
+                       and photo:checkPhotoAvailability(), "筛选原片状态已改变 " .. expected)
+            end
+        end
+        checkTarget()
         progress:setCaption(i .. " / " .. #photos)
         local current = photo:getDevelopSettings()
         local stamp = Develop.stamp(current)
         local data = thumbnail(photo, progress)
         if not data or canceled() then return end
+        checkTarget()
         assert(stamp == Develop.stamp(photo:getDevelopSettings()), "导出过程中原片显影设置已更改，请重新导出")
         local uuid = assert(photo:getRawMetadata("uuid"))
         assert(uuid:match("^[%w%-_]+$"), "无效照片 UUID")
@@ -88,6 +142,10 @@ local function writePreviews(context, catalog, photos, root, runningRequest, wri
                         photo:getRawMetadata("width") or "", photo:getRawMetadata("height") or "",
                         photo:getRawMetadata("dateTimeOriginalISO8601") or "",
                         photo:getRawMetadata("fileFormat") or "", catalogId, stamp}
+        if targets then
+            values[#values + 1] = selectionDigest
+            values[#values + 1] = targets[i].selection_id
+        end
         for _, key in ipairs(keys) do
             values[#values + 1] = type(current[key]) == "number" and current[key] or ""
         end
@@ -102,9 +160,9 @@ local function writePreviews(context, catalog, photos, root, runningRequest, wri
     return temp
 end
 
-function PreviewExport.write(context, catalog, photos, root, runningRequest)
+function PreviewExport.write(context, catalog, photos, root, runningRequest, targets, selectionDigest)
     local temp = withNewFiles(function(write)
-        return writePreviews(context, catalog, photos, root, runningRequest, write)
+        return writePreviews(context, catalog, photos, root, runningRequest, write, targets, selectionDigest)
     end)
     if not temp or (runningRequest and not LrFileUtils.exists(runningRequest)) then return end
     local manifest = LrPathUtils.child(root, "lightroom-manifest.csv")

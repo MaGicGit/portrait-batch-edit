@@ -4,17 +4,17 @@ import csv
 import hashlib
 import json
 import math
-import ntpath
 import os
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
-from typing import Any
 
 from jsonschema import Draft202012Validator
 
 from .adobe_steps import build_steps, write_steps
+from .formats import digest as _digest, load_json, path_key as _norm_path
 from .report import write_report
+from .scanner import read_lightroom_manifest
 
 RESOURCES = Path(__file__).parent
 BOUNDS = json.loads((RESOURCES / "develop-settings.json").read_text("utf-8"))["settings"]
@@ -22,31 +22,6 @@ SCHEMA = Draft202012Validator(json.loads((RESOURCES / "edit-plan.schema.json").r
 IDENTITY_FIELDS = ("source_path", "uuid", "catalog_id", "develop_stamp", "style_group")
 CSV_FIELDS = ["revision", *IDENTITY_FIELDS, "representative", *BOUNDS]
 REVIEW_DETAILS = ("location", "observation", "stop_when")
-
-
-def load_json(path: str | Path) -> dict[str, Any]:
-    def no_duplicates(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError(f"Duplicate JSON key: {key}")
-            result[key] = value
-        return result
-
-    def invalid_number(value):
-        raise ValueError(f"Invalid JSON number: {value}")
-
-    data = json.loads(Path(path).read_text(encoding="utf-8-sig"),
-                      object_pairs_hook=no_duplicates, parse_constant=invalid_number)
-    if not isinstance(data, dict):
-        raise ValueError(f"Expected a JSON object in {path}")
-    return data
-
-
-def _norm_path(value: str) -> str:
-    if os.name == "nt" or ntpath.splitdrive(value)[0] or "\\" in value:
-        return ntpath.normcase(ntpath.normpath(value))
-    return os.path.normpath(value)
 
 
 def _review_settings(source, requested, warnings):
@@ -137,6 +112,12 @@ def _normalize(manifest, plan):
                            "setting_changes": changes, "captured_at": source.get("captured_at"),
                            "manifest_order": position,
                            **{k: source.get(k) or "" for k in ("uuid", "catalog_id", "develop_stamp")}})
+        # Culling labels come only from the matched Lightroom export, never from model scores.
+        normalized[-1].pop("culling", None)
+        if "selection" in manifest:
+            if not source.get("culling"):
+                raise ValueError(f"原片缺少选片记录 {path}")
+            normalized[-1]["culling"] = source["culling"]
     if known:
         raise ValueError("Plan is missing photos: " + ", ".join(p["source_path"] for _, p in known.values()))
 
@@ -150,13 +131,9 @@ def _normalize(manifest, plan):
         raise ValueError("Every declared group needs at least one photo")
     for item in normalized:
         item["preview"] = item is reps[item["style_group"]][1]
-    return {**{k: v for k, v in plan.items() if k not in ("develop_revision", "review_revision", "legacy_csv_revision")},
+    return {**{k: v for k, v in plan.items() if k not in ("develop_revision", "review_revision", "legacy_csv_revision", "selection")},
+            **({"selection": manifest["selection"]} if "selection" in manifest else {}),
             "photos": normalized, "warnings": warnings}
-
-
-def _digest(value) -> str:
-    data = json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":"))
-    return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
 def _application_row(photo):
@@ -252,6 +229,10 @@ def _legacy_csv_revision(out, rows, revision, baselines):
 
 def _prepare(manifest_path, plan_path):
     manifest = load_json(manifest_path)
+    if "selection" in manifest:
+        original = manifest.get("source_manifest")
+        if not original or read_lightroom_manifest(Path(original)) != manifest:
+            raise ValueError("批次清单与按星级导出的原片不一致，请重新核对导出清单")
     plan = _normalize(manifest, load_json(plan_path))
     rows = sorted((_application_row(photo) for photo in plan["photos"]), key=lambda row: row["source_path"])
     # Older manifests may supply slider baselines without a Lightroom Develop fingerprint.

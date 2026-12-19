@@ -1,6 +1,6 @@
 ---
 name: portrait-batch-edit
-description: 从提示词自动导出 Lightroom Classic 当前选区或已导入文件夹的人像预览，在当前 Codex 对话逐张看图，导出 Lightroom 和 Photoshop 修图步骤，确认后通过虚拟副本和 Adobe 连接器分组试修、审片及续做。
+description: 从选片报告、CSV、JSON 或 Lightroom 星级 XMP 按指定星级或全部有星照片开始修图，也支持 Lightroom Classic 当前选区及已导入文件夹。逐张看图，生成 Lightroom 和 Photoshop 步骤，确认后通过虚拟副本和 Adobe 连接器分组试修、审片及续做。
 ---
 
 # Lightroom Classic 人像批量修图
@@ -19,8 +19,27 @@ description: 从提示词自动导出 Lightroom Classic 当前选区或已导入
 
 项目内的 Skill 位于 `.agents/skills/portrait-batch-edit`，项目根目录含 `python/portrait_edit`。若通过用户级安装脚本调用，从本 Skill 目录的 `project-path.txt` 读取项目位置。将 `$projectRoot` 设为项目根目录，`$pythonBin` 设为项目的 `.venv/Scripts/python.exe` 完整路径，`$job` 表示本次独立工作目录。
 
+### 从选片结果开始
+
+给出 `.选片`、`export-…`、选片 `report.html`、`results.json`、`results.csv`、XMP 目录或单个旁车时，优先走本节。`output/report.html` 属于已有修图批次。续做已有修图批次时沿用批次名单，无需重新读选片结果。不要把选片输出目录当原片目录扫描。
+
+1. 把输入路径设为 `$ratings`，`$ratingArgs = @()`。若独立 CSV 或 XMP 缺少配套报告且已知原片根目录，追加 `$ratingArgs += @('--source-root', $sourceRoot)`。仅在明确说「最新」时加 `--latest`。先只读统计，不启动 Lightroom。
+
+   ```powershell
+   [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+   $stats = & $pythonBin -X utf8 -m portrait_edit.cli inspect-ratings --input $ratings @ratingArgs | ConvertFrom-Json
+   if ($LASTEXITCODE -ne 0) { throw '选片结果读取失败，请查看原因。' }
+   ```
+
+2. `status=choose_snapshot` 时列出各导出时间和张数，选定后用该份 `input` 再统计。可改星页面上的新评分要先「导出当前评分」。以指定文件为准，说明 XMP 覆盖限制、`missing_from_xmp` 和 `rating_differences`。用户同时指定报告和 XMP 且有冲突时请其选定依据。若要求「我打的」，在 `$ratingArgs` 加 `@('--rating-source', 'user')` 再统计，禁止用建议补空。XMP 和缺人工字段的报告无法区分人工评分。
+3. 展示本次来源、评分依据、`counts` 中各星级张数、`rated` 总数、人工评分数（如已知）及未评分、拒绝、异常。未指定范围时用对话选择工具提供有照片的各档「仅 N 星 · 张数」和「全部有星 · 张数」，可输入「只看我打过的」。等用户选择。零命中时重新选，不能扩大范围。只看统计到此结束。已指定星级时直接采用，例如「四星」`$stars = '4'`，「四星及以上」`'4,5'`，「所有有星」`'all'`（1～5），不额外限制为推荐或交付片。
+4. `status=need_source_root` 时仍可显示统计。要修图再补充 `--source-root` 并重新统计，单个原片旁的 XMP 可直接用。只在 `status=ready` 时继续。对照 `inspect-ratings` 加 `--stars $stars` 的 `matched` 和 `composite_groups` 提醒包围曝光或全景缺帧，不补入范围外照片。两次 `snapshot` 不一致时重新展示统计。配对默认只修 RAW。使用下节的插件安装和 `export-lightroom` 命令，把 `$exportArgs` 初始化为 `@('--ratings', $ratings, '--snapshot', $stats.snapshot, '--stars', $stars) + $ratingArgs`，不要追加 `--source-folder`。
+5. 发生缺片、离线、路径歧义或摘要变化时报告编号及原因。可修复后重新核对，或仅在用户明确同意跳过列出的具体照片后，为每项追加 `$exportArgs += @('--skip', $id, $reason)` 并用新目录重试。插件不支持时更新并重新载入，任何失败都不回退到选区。成功后照常 `scan-lightroom`，保留 `selection.json`。星级仅用于选片，生成代表照和批量显影仍分别需要用户明确确认。
+
+### 导出与扫描
+
 - 用户给出已有的 Lightroom 导出目录或清单时，以 `lightroom-manifest.csv` 所在目录作为 `$job`。只有 `previews` 或 `lightroom-manifest.tmp` 的批次属于未完成导出，重试时使用新的工作目录。
-- 用户要求处理 Lightroom 当前选区、已导入的原片目录，或给出一个新的批次工作目录时，在当前对话自动发起导出。先运行 `& "$projectRoot\scripts\install-lightroom-plugin.ps1"` 安装或更新插件。把 `$exportArgs` 初始化为 `@()`。使用选区时直接执行下方命令。指定 Lightroom 原片目录时追加 `$exportArgs += @('--source-folder', $sourceFolder)`，包含子目录中的已导入原片。用户指定输出位置时追加 `$exportArgs += @('--workdir', $job)`。旧示例中新的或空的 `D:\LrAI\session-001` 属于输出位置。省略输出位置会自动分配新目录。
+- 用户要求按选片星级、Lightroom 当前选区、已导入的原片目录处理，或给出一个新的批次工作目录时，在当前对话自动发起导出。先运行 `& "$projectRoot\scripts\install-lightroom-plugin.ps1"` 安装或更新插件。按星级时沿用上节的 `$exportArgs`，其他入口初始化为 `@()`。使用选区时直接执行下方命令。指定 Lightroom 原片目录时追加 `$exportArgs += @('--source-folder', $sourceFolder)`，包含子目录中的已导入原片。用户指定输出位置时追加 `$exportArgs += @('--workdir', $job)`。旧示例中新的或空的 `D:\LrAI\session-001` 属于输出位置。省略输出位置会自动分配新目录。
 
   ```powershell
   [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)

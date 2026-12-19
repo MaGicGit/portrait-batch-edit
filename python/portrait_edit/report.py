@@ -48,6 +48,34 @@ def _representative(photo: dict) -> str:
     return f'<span class="representative">{_icon("flag")}代表照</span>' if photo.get("preview") else ""
 
 
+def _culling_label(photo):
+    row = photo.get("culling")
+    if not row:
+        return ""
+    origin = "文件评分" if "manual" not in row else ("人工评分" if row["manual"] else "建议评分")
+    return f'<small class="culling">选片 {_escape(row["id"])} · {_escape(row["stars"])} 星 · {origin}</small>'
+
+
+def _selection_summary(plan):
+    selection = plan.get("selection")
+    if not selection:
+        return ""
+    basis = "XMP 星级" if selection["kind"] == "xmp" else (
+        "仅人工评分" if selection["rating_source"] == "user" else "报告最终星级")
+    levels = selection["levels"]
+    scope = "全部有星" if levels == [1, 2, 3, 4, 5] else "、".join(_escape(n) for n in levels) + " 星"
+    notes = [f'<li>{_escape(p["id"])} · {_escape(p["source_path"])} · {_escape(p["reason"])}</li>'
+             for p in selection["skipped"]]
+    for group in selection["composite_groups"]:
+        kind = "全景拼接" if group["kind"] == "panorama" else "包围曝光"
+        notes.append(f'<li>{kind} {_escape(group["group"])} · 本批包含 {_escape(group["selected"])}'
+                     f' / {_escape(group["total"])} 帧</li>')
+    extra = f'<ul>{"".join(notes)}</ul>' if notes else ""
+    return (f'<details class="selection"><summary>{basis} · {scope} · 命中 {_escape(selection["matched"])} 张'
+            f' · 跳过 {len(selection["skipped"])} 张 · 本批 {len(plan["photos"])} 张</summary>'
+            f'<small>选片来源 <bdi>{_escape(selection["input"])}</bdi></small>{extra}</details>')
+
+
 def _photo_notes(notes: str) -> str:
     lines = notes.strip().splitlines()
     if not lines:
@@ -210,6 +238,7 @@ def _photo_detail(index: int, photo: dict, group_anchor: str, steps) -> str:
 置信度 <b>{_escape(photo.get("confidence", "—"))}</b></div>
 </div>
 <small class="path">{_escape(source)}</small>
+{_culling_label(photo)}
 {_photo_notes(photo.get("notes", ""))}
 <h4>全局显影目标值</h4>
 {_settings_table(photo)}
@@ -273,7 +302,7 @@ def _header(plan: dict, groups: dict, has_retouch: bool, downloads: str) -> str:
 <span class="total">{len(photos)} 张照片<span>{len(groups)} 个风格组</span></span>
 {review}
 </div>
-{summary}{index}{downloads}
+{_selection_summary(plan)}{summary}{index}{downloads}
 </header>"""
 
 

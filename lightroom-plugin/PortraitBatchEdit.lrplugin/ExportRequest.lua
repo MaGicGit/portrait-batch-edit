@@ -23,11 +23,22 @@ local function handle(url)
             if action == "copies" then
                 return require("CopyExport")(context, row, running)
             end
-            assert(row.source_folder, "无效的预览请求")
             local catalog = LrApplication.activeCatalog()
-            local folder = row.source_folder ~= "" and row.source_folder or nil
-            local photos = PreviewExport.photos(catalog, folder)
-            assert(PreviewExport.write(context, catalog, photos, row.workdir, running), "预览导出已取消")
+            local photos, targets
+            if row.scope == "paths" then
+                assert(not row.source_folder and row.selection_digest and #row.selection_digest == 64
+                       and row.selection_digest:match("^%x+$"), "无效的星级筛选请求")
+                targets = Csv.parse(assert(LrFileUtils.readFile(child(request, "targets.csv")), "缺少筛选名单"))
+                assert(#targets > 0 and #targets == tonumber(row.target_count), "星级筛选名单为空或数量不符")
+                photos = PreviewExport.byPaths(catalog, targets)
+            else
+                assert(not row.scope and row.source_folder and not row.selection_digest
+                       and not LrFileUtils.exists(child(request, "targets.csv")), "无效的预览请求")
+                local folder = row.source_folder ~= "" and row.source_folder or nil
+                photos = PreviewExport.photos(catalog, folder)
+            end
+            assert(PreviewExport.write(context, catalog, photos, row.workdir, running, targets, row.selection_digest),
+                   "预览导出已取消")
         end)
         if not LrFileUtils.exists(running) then return end
         if not ok then

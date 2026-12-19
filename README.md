@@ -35,10 +35,28 @@
 4. 打开 `output\report.html`。在「同组连拍对照」按拍摄顺序比较脸部亮度与冷暖，点击片名可查看该片滑块的当前值、方案目标、最终值和变化量。「Photoshop 精修候选」列出需要精修或回看原片的位置。在 Lightroom 运行 `Portrait Batch Edit - Apply Plan to Virtual Copies`，选择 `output\preview-plan.csv` 并确认。每组会生成一张名为 `AI Retouch …` 的代表照虚拟副本。在「修改照片」中与原片对照，特别检查肤色、高光和背景。
 5. 满意后运行同一个菜单，选择同一目录的 `apply-plan.csv`，点击「确认并批量应用」。代表照计入最终数量，只为其余照片续做副本。要修改风格时，让 Codex 更新 JSON 再次运行校验，新版方案需要重新预览。
 
+## 从选片报告或 XMP 开始
+
+把 `portrait-photo-culling` 导出的报告或目录交给修图 Skill。可以先看数量再选，也可以直接指定范围。
+
+```text
+$portrait-batch-edit 从 D:\摄影\外景人像.选片 开始，先让我选星级。
+$portrait-batch-edit 按 D:\摄影\外景人像.选片 最新导出的报告，只修四星及以上。
+$portrait-batch-edit 这份选片报告只处理我手动打过星的照片。
+$portrait-batch-edit 按 D:\筛选\xmp 的星级，处理全部有星的照片，原片目录是 D:\摄影\外景人像。
+```
+
+在 Codex 对话里选择星级。「四星」只取四星，「全部有星」包括一至五星。默认按报告最终星级统计，有人工评分时优先采用，否则沿用建议。精修推荐和交付名单不会限制星级筛选。可改星页面刚改过评分时，请先点「导出当前评分」。
+
+报告入口支持 `report.html`（需同次导出的 `results.json`）、`results.json`、`results.csv` 或导出目录。XMP 入口支持单个文件和目录，只覆盖实际读到的旁车，独立 JPEG 和 DNG 建议用报告。无需复制 XMP 或在 Lightroom 中重新读取元数据。配对的 RAW 和 JPEG 默认只修 RAW。
+
+统计无需启动 Lightroom。导出时请在 Lightroom Classic 打开收录原片的目录，使用 0.5 版或更新的项目插件。插件按选定的完整路径核对整批原片，不改变图库选区。缺片时可修复后重试，或指定要跳过的编号。选择星级后先生成方案，创建虚拟副本仍需单独确认。详见[输入规则和命令示例](docs/culling-rating-design.md)。
+
 ## 产物
 
 | 文件 | 用途 |
 | --- | --- |
+| `selection.json` | 仅按星级导出时生成，记录评分来源、选片编号、原片完整路径、星级和获准跳过的条目 |
 | `lightroom-manifest.csv`、`previews\` | Lightroom 导出的照片身份、当前显影状态和输入预览 |
 | `manifest.json`、`contact-sheets\index.json` | 每张照片与联系表格子的对应关系 |
 | `ai-edit-plan.json` | Codex 根据实际画面拟定的分组、逐张调整与局部建议 |
