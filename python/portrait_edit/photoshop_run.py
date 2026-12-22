@@ -6,7 +6,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from . import frame_proofs, framing, full_size, layers, photoshop
+from . import frame_proofs, framing, full_size, layers, optics, photoshop
 from .adobe_run import _allocate, _check_image, _comparison, _hash_file, _write, render_session
 from .formats import digest, load_json
 
@@ -288,6 +288,7 @@ def execute(job, run, *, apply=False, accept=(), reject=(), batch=False, assess=
         if counts["full_size"]:
             status = "needs_full_size_review"
         return {"status": status, "run": run, "comparison": report,
+                "lens_review": optics.review(rows[k] for k in tasks),
                 **({"framing_proofs": proofs} if proofs else {}),
                 "photoshop": list(entries.values()), "counts": dict(counts)}
 

@@ -73,6 +73,8 @@ def rectangle(edit, ratio, size):
 
 
 def regions(observation, size, angle):
+    for part in observation.get("background_protect", []):
+        yield "protect", "特色背景 · " + part["label"], rotated(part["box"], size, angle)
     for person in observation["subjects"]:
         for kind in ("protect", "caution"):
             for part in person.get(kind, []):

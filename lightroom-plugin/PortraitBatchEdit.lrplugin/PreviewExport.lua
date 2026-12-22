@@ -91,8 +91,10 @@ function PreviewExport.byPaths(catalog, targets)
 end
 
 local function optionalMetadata(photo, key)
-    local ok, value = LrTasks.pcall(function() return photo:getRawMetadata(key) end)
-    return ok and type(value) == "string" and value or ""
+    local ok, value = LrTasks.pcall(function() return photo:getFormattedMetadata(key) end)
+    if ok and type(value) == "string" and value:match("%S") then return value end
+    ok, value = LrTasks.pcall(function() return photo:getRawMetadata(key) end)
+    return ok and type(value) == "string" and value:match("%S") and value or ""
 end
 
 local function writePreviews(context, catalog, photos, root, runningRequest, write, targets, selectionDigest)
@@ -113,7 +115,7 @@ local function writePreviews(context, catalog, photos, root, runningRequest, wri
     table.sort(keys)
     local header = {"local_identifier", "uuid", "source_path", "file_name", "preview_path",
                     "width", "height", "captured_at", "file_format", "catalog_id", "develop_stamp",
-                    "camera_model", "lens"}
+                    "camera_model", "lens", "base_AutoLateralCA", "base_LensProfileEnable"}
     if targets then
         header[#header + 1] = "selection_digest"
         header[#header + 1] = "selection_id"
@@ -148,7 +150,8 @@ local function writePreviews(context, catalog, photos, root, runningRequest, wri
                         photo:getRawMetadata("width") or "", photo:getRawMetadata("height") or "",
                         photo:getRawMetadata("dateTimeOriginalISO8601") or "",
                         photo:getRawMetadata("fileFormat") or "", catalogId, stamp,
-                        optionalMetadata(photo, "cameraModel"), optionalMetadata(photo, "lens")}
+                        optionalMetadata(photo, "cameraModel"), optionalMetadata(photo, "lens"),
+                        Develop.flag(current.AutoLateralCA), Develop.flag(current.LensProfileEnable)}
         if targets then
             values[#values + 1] = selectionDigest
             values[#values + 1] = targets[i].selection_id

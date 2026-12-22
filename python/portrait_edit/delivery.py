@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PIL import Image, ImageFilter, features
 
-from . import frame_geometry, framing
+from . import frame_geometry, framing, optics
 from .adobe_run import _allocate, _hash_file, delivery_sources
 from .photoshop_run import enabled_for, use_results
 
@@ -179,6 +179,7 @@ def export_final(job: Path, run: str, settings: dict, *, include_adobe=False, li
             photos.append({**{k: row[k] for k in ("source_path", "catalog_id", "uuid", "copy_uuid",
                                                    "copy_stamp", "actions")},
                            "size": size, "input_size": row["size"],
+                           **{k: row[k] for k in ("lens_status", "lens_detail") if k in row},
                            **({"framing": frame} if frame else {}),
                            **({"photoshop": row["photoshop"]} if desktop else {}),
                            "representative": photo["preview"], "style_group": photo["style_group"],
@@ -188,6 +189,9 @@ def export_final(job: Path, run: str, settings: dict, *, include_adobe=False, li
                "profile": settings["profile"], "long_edge": settings["long_edge"],
                "develop_revision": steps["develop_revision"], "review_revision": steps["review_revision"],
                "photo_count": len(sources),
+               "lens_review": optics.review(sources.values()),
+               "lightroom_review": [dict(source_path=p["source_path"], uuid=p["uuid"], **s)
+                                    for p in steps["photos"] for s in p["lightroom"] if s["action"] == "panel_review"],
                "adobe_count": sum(bool(p["actions"]) for p in sources.values()) if include_adobe else 0}
     if framing.delivery_enabled(steps):
         summary.update(file_count=len(photos), framing_revision=steps["framing_revision"],

@@ -176,6 +176,7 @@ th, td { text-align: right; padding: .64rem .6rem; white-space: nowrap; border-b
 th { text-align: left; font-weight: 500; }
 thead th { background: var(--mount); font-size: .83rem; color: var(--secondary); text-align: right; }
 th:first-child { text-align: left; }
+tbody th small { display: block; font-size: .75rem; font-weight: 400; }
 tr > :nth-child(4) { color: var(--iris); font-weight: 650; background: #f2f1fc; }
 tr > :last-child { text-align: left; font-size: .83rem; padding-left: 1.1rem; }
 td:last-child { color: var(--secondary); }
@@ -264,8 +265,8 @@ footer a { margin-left: auto; }
       padding: .6rem 0;
     }
     tbody th, tbody td { border: 0; padding: .3rem .15rem; white-space: normal; text-align: center; }
-    tbody th { grid-column: span 2; font-weight: 600; }
-    tr > td:last-child { grid-area: 1 / 3 / 2 / 5; text-align: right; padding-left: 0; }
+    tbody th { grid-column: span 3; font-weight: 600; }
+    tr > td:last-child { grid-area: 1 / 4 / 2 / 5; text-align: right; padding-left: 0; }
     td::before { content: attr(data-label); display: block; font-size: .78rem; font-weight: 400; }
   }
 }

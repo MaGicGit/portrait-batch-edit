@@ -11,7 +11,11 @@ local function newPhoto(id, path, master, name)
                         virtualCopies=self.copies, fileFormat="RAW", width=20, height=40, isVideo=self.video or false}
         return fields[key]
     end
-    function p:getFormattedMetadata(key) assert(key == "copyName"); return self.name end
+    function p:getFormattedMetadata(key)
+        if key == "lens" or key == "cameraModel" then return self[key] end
+        assert(key == "copyName")
+        return self.name
+    end
     function p:checkPhotoAvailability() return not self.offline end
     function p:getDevelopSettings() return clone(self.settings) end
     function p:requestJpegThumbnail(w,h,cb)
@@ -21,9 +25,13 @@ local function newPhoto(id, path, master, name)
     end
     function p:applyDevelopSettings(settings)
         assert(self.master and catalog.writing, "write to master or outside gate")
+        assert(not settings.LensProfileName and not settings.LensProfileFilename, "copied a profile")
         if failApply then failApply=false; error("simulated write failure") end
         if ignoreApply then return end
         for k,v in pairs(settings) do self.settings[k]=v end
+        if settings.LensProfileSetup == "LensDefaults" and self.master.lens then
+            self.settings.LensProfileName = "Adobe (" .. self.master.lens .. ")"
+        end
     end
     byUuid[p.uuid] = p
     return p

@@ -12,6 +12,8 @@ def detail(photo, index):
         return ""
     obs = photo["framing"]
     lines = [f'<h4>重新构图 · {framing.SHOTS[obs["shot"]]}</h4><p>{html.escape(obs["reason"])}</p>']
+    if note := framing.background_note(photo):
+        lines.append(f'<p>{html.escape(note)}</p>')
     for ratio, variant in photo["frame_plan"]["variants"].items():
         choice = variant["selected"]
         text = "跳过该比例" if variant["omitted"] else (
@@ -34,6 +36,7 @@ def editor(plan):
     photos = []
     for i, p in enumerate(plan["photos"], 1):
         photos.append({"index": i, "url": Path(p["preview_path"]).resolve().as_uri(),
+                       "background_note": framing.background_note(p),
                        **{k: p[k] for k in ("source_path", "uuid", "preview", "style_group", "framing", "frame_plan")}})
     data = dict(photos=photos, order=board["order"], shots=framing.SHOTS, ratios=summary["ratios"],
                 revision=plan["review_revision"])
@@ -70,7 +73,7 @@ def editor(plan):
 <div class="fc-reading">
 <div><b id="fc-caption"></b><p id="fc-reason"></p><small id="fc-path"></small></div>
 <div><strong id="fc-verdict" role="status"></strong><p id="fc-alert"></p>
-<small>青色为强保护，琥珀色为谨慎裁切。尺寸为估算值，以全尺寸打样为准。</small></div>
+<small>青色保护人物，紫色保护特色背景，琥珀色为谨慎裁切。尺寸为估算值，以全尺寸打样为准。</small></div>
 </div>
 <p class="fc-hint">修改仅保留在当前页面。导出 JSON 后交给 Codex 导入并重新审阅，原批次保持不变。</p>
 <h3>整组景别编排</h3><p>{counts}{missing}</p>

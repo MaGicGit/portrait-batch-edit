@@ -133,6 +133,9 @@ def load_inputs(job, manifest, plan):
 
 
 def compatible(source, key, base=None):
+    # Perspective depends on the individual viewpoint, never on a group or style sample.
+    if key in {"PerspectiveHorizontal", "PerspectiveVertical"}:
+        return False
     baseline = source.get("current_settings", base or {})
     rendered = source.get("file_format", "").upper() in {"JPEG", "JPG", "TIFF", "TIF", "PNG", "PSD", "WEBP"}
     if key in {"Temperature", "Tint"} and rendered:

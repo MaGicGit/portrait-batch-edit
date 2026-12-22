@@ -7,6 +7,13 @@ description: 从选片报告、CSV、JSON、XMP、Lightroom Classic 选区、文
 
 使用当前对话的图像查看能力（例如 `view_image`）进行视觉判断。Python 负责清单、联系表、校验、报告和成片编码。Lua 插件负责 Lightroom 显影。视觉输入不可用时请用户附上预览图。本工作流无需 OpenAI API 或密钥。
 
+## 每张照片的背景与镜头
+
+- 打开单张预览先看人物和环境的关系。背景很美、独特，或能交代地点、季节、故事时，优先保留完整画面。别为了放大人脸、统一景别、去掉小干扰或套用比例而裁掉有价值的景物。需要轻裁时按下文标记 `framing.background_protect`。同时保留背景的层次、色彩和细节，避免例行压暗、虚化或清除。
+- 每张照片都做镜头校正。核对清单的 `camera_model`、`lens` 和文件类型。使用 0.8 或更新的项目插件。新方案经 `validate` 自动加入「移除色差」和「启用配置文件校正」，由 Lightroom 按各副本自身的镜头信息匹配。即便其他滑块为空也执行这两项。禁止从代表照或记忆复制配置文件，禁止猜测镜头型号。
+- 按[各面板的使用条件](references/editing-policy.md#逐张检查修改照片面板)检查基本、色调曲线、混色器、颜色分级、细节、镜头校正、变换、镜头模糊、效果和校准。确有需要且本片支持的滑块应写入方案。需深度图、手动匹配或其他不能安全自动化的操作写 `lightroom_review`，保留未应用状态。
+- 打样和批量显影后核对实际副本、对照页和 `lens_review`，检查发丝、树枝等高反差边缘的色边、四角明暗、畸变、人物比例和背景边界。镜头校正或变换会影响构图，逐张用显影图复核保护区和实际裁切。若有风险，调整并重新打样。配置文件未确认、开关未生效和手工项逐张列明，不能宣称已完成。旧版已交付批次只换格式时沿用原显影。
+
 ## 工作台、题材设计与返修
 
 需要批次总览、资源预估、多风格、额外风险打样、题材配色、同光多机位、跨片人物偏好、光影与环境专项、混合风格、局部批改、版本恢复、审美学习、成片巡检、客户画廊或交付套装时，先读项目根目录 `docs/studio.md`。给出 `studio-feedback-*.json` 时按其 board 摘要匹配原批次的 map.json，禁止按文件名猜测。仅批注并不授权显影、批量、上传或记忆。
@@ -20,7 +27,7 @@ description: 从选片报告、CSV、JSON、XMP、Lightroom Classic 选区、文
 
 新写人像方案、请求裁剪、导入手调框、同步构图、记忆构图偏好或续做已有构图批次，先读[构图与审片](references/framing.md)。用户给出报告的 `framing-edits.json` 时直接核对原报告并执行一次 `frame import`，命令会按手调文件的同步选择处理连拍，沿用返回的新批次。只换格式时使用原审片版本。
 
-- 默认逐张看图，提供智能、保守的 `framing.mode: suggest` 方案。明确要求实际裁剪或按指定画幅出片时用 `deliver`。只要建议时展示报告后停止。明确不裁或旧方案不添加该字段。只做构图时保留全局显影、局部与精修，使用空滑块和空候选。
+- 默认逐张看图，提供智能、保守的 `framing.mode: suggest` 方案。明确要求实际裁剪或按指定画幅出片时用 `deliver`。只要建议时展示报告后停止。明确不裁或旧方案不添加该字段。只做构图时使用空滑块和空候选，保留逐张镜头校正。
 - 单张标明景别、视觉中心、视线或运动方向、逐人保护区域、需避开的边缘干扰和可信水平参照。看清后才填写坐标。按同场景同景别统一人物大小与眼位，检查备选框、整组节奏和剩余像素。原构图合适时主动保留。
 - 交付裁剪走 `auto preview`、`auto finish` 和 `auto export`。先检查 `framing.blocked`，逐张核对重点复核与略过的比例。获得创建授权后，逐一打开 `framing_proofs` 中各比例的实际样片，向用户展示最新代表照并等待明确认可后才批量。改动交付构图后重新打样审片。Photoshop 始终按未追加裁剪的完整显影图定位。裁剪只在样片和另存成片生效，不向 Lightroom 写入裁剪参数。
 
@@ -108,7 +115,7 @@ description: 从选片报告、CSV、JSON、XMP、Lightroom Classic 选区、文
 在 `$job\ai-edit-plan.json` 写入 v1.0 方案。项目内 `examples/ai-edit-plan.example.json` 有完整样例，`python/portrait_edit/edit-plan.schema.json` 定义结构，`python/portrait_edit/develop-settings.json` 给出支持的滑块及范围。
 
 - 每组给出 `id`、`style_name`、`rationale`，说明选择该风格的画面依据。逐张使用清单中的完整 `source_path` 和 `preview_path`，覆盖全部照片。每组标记一张 `preview: true`。
-- `global_settings` 填 Lightroom 滑块的**最终绝对值**。从 `current_settings` 出发，例如当前曝光 +0.40 EV，想提亮 0.15 EV，应写 0.55。只写确实需要改动且原片支持的键。无须改动时可写 `{}`。渲染成片使用增量型白平衡滑块的最终读数，RAW 按清单记录的色温与色调读数判断。旧清单缺基线时，已有显影的照片宜重新导出。
+- `global_settings` 填 Lightroom 滑块的**最终绝对值**。从 `current_settings` 出发，例如当前曝光 +0.40 EV，想提亮 0.15 EV，应写 0.55。只写确实需要改动且原片支持的键。无须改动时可写 `{}`。镜头开关与 `lens_correction` 由校验器统一生成，勿手填。渲染成片使用增量型白平衡滑块的最终读数，RAW 按清单记录的色温与色调读数判断。旧清单缺基线时，已有显影的照片宜重新导出。
 - `notes` 第一行写该片首要问题或保留理由。后续按[逐人记录方法](references/age-and-groups.md)写分龄取舍和显影时要核实的细节。用 `confidence` 反映可见证据。
 - 逐张检查 `facial_skin`、`iris_pupil`、`hair`、`background`，需要时用 `subject` 定位眼窝或其他主体部位。把 `local_adjustments` 按对成片的影响排列。新建议用 `location` 定位人物及画面方位，`observation` 写可见迹象和参照，`instruction` 写操作顺序与需要避开的边界，`stop_when` 写回看原图时可判断的停手条件。状态为 `proposed_not_applied`。已有良好质感或区域不可见时，说明保留或跳过的理由，`settings` 用 `{}`。有可判断的数值时才填写相应的局部滑块。
 - 每张新方案填写 `photoshop_review`，已评估且无候选事项时填 `[]`。每项用 `location`、`observation`、`instruction`、`stop_when` 写清人物、位置、同光参照、操作和停手条件。全局曝光和白平衡交给 Lightroom。局部精修按上节逐张决定。同处不要重复写入 Lightroom 待操作清单。复杂重建仅写手工说明。只做 Lightroom 时保留局部人工建议。

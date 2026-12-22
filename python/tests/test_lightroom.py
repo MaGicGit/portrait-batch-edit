@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PIL import Image
-from portrait_edit import automatic, memory, style, style_sync
+from portrait_edit import automatic, memory, optics, style, style_sync
 from portrait_edit import photoshop_run
 from portrait_edit.layers import LayerIssue
 from portrait_edit.adobe_run import _render, _load_phase, execute
@@ -1238,6 +1238,163 @@ class LightroomWorkflow(unittest.TestCase):
         self.assertIn("代表照", self.apply("apply"))
         self.assertEqual(self.counts(), [1, 1, 1])
 
+    def test_lens_correction_uses_each_copys_metadata_even_without_a_tone_edit(self):
+        self.lua.execute('''
+            local catalog = import("LrApplication").activeCatalog()
+            for i = 1, 3 do
+                local p = catalog:findPhotoByUuid("id-" .. i)
+                p.cameraModel = "Camera <A>"
+                p.lens = ({"35mm, F2", "85mm F1.8"})[i]
+                p.settings.AutoLateralCA = i == 2
+                p.settings.LensProfileEnable = 0
+                p.settings.EnableLensCorrections = false
+            end
+        ''')
+        result = self.request_export()
+        self.job = result.parent
+        self.manifest = load_json(scan_lightroom_manifest(result, self.job))
+        for item, photo in zip(self.plan["photos"], self.manifest["photos"]):
+            item.update(preview_path=photo["preview_path"], global_settings={})
+        self.compile_plan()
+        out = self.job / "output"
+        plan = load_json(out / "normalized-plan.json")
+        self.assertEqual([p["lens_correction"]["current"]["AutoLateralCA"] for p in plan["photos"]], [0,1,0])
+        self.assertEqual([p["lens_correction"]["lens"] for p in plan["photos"]], ["35mm, F2", "85mm F1.8", ""])
+        self.assertEqual(dict(self.lua.eval('require("Develop").optics')), optics.TARGETS)
+        self.assertIn("Camera &lt;A&gt;", (out / "report.html").read_text("utf-8"))
+        self.assertIn("启用配置文件校正", (out / "adobe-steps.md").read_text("utf-8"))
+        for name, count_ in (("preview-plan.csv", 2), ("apply-plan.csv", 3)):
+            with (out / name).open(encoding="utf-8-sig", newline="") as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual(len(rows), count_)
+            for row in rows:
+                self.assertEqual([row[k] for k in optics.TARGETS], ["1", "1", "LensDefaults"])
+                self.assertNotIn("LensProfileName", row)
+        self.assertEqual(self.counts(), [0,0,0])
+        preview = self.with_plugin(automatic.preview, self.job, confirmed=True)
+        self.assertEqual(self.counts(), [1,0,1])
+        self.assertEqual([p["uuid"] for p in preview["lens_review"]], ["id-3"])
+        self.assertIn("未能确认匹配", Path(preview["comparison"]).read_text("utf-8"))
+        self.assertEqual(self.g.settings(1, True).LensProfileName, "Adobe (35mm, F2)")
+        final = self.with_plugin(automatic.finish, self.job, preview["run"], reviewed=True)
+        self.assertEqual(final["lens_review"], preview["lens_review"])
+        self.assertEqual(self.g.settings(2, True).LensProfileName, "Adobe (85mm F1.8)")
+        self.assertIsNone(self.g.settings(3, True).LensProfileName)
+        for i in (1,2,3):
+            copy, master = self.g.settings(i, True), self.g.settings(i, False)
+            self.assertEqual((copy.AutoLateralCA, copy.LensProfileEnable, copy.EnableLensCorrections), (1,1,True))
+            self.assertEqual((master.AutoLateralCA, master.LensProfileEnable, master.EnableLensCorrections),
+                             (i == 2,0,False))
+        delivered = load_json(final["manifest"])["photos"]
+        self.assertEqual([row["lens_status"] for row in delivered], ["profile","profile","review"])
+        self.assertFalse(self.apply("apply"))
+        self.assertIn(self.g.sourcePath(3), self.g.lastMessage)
+
+    def test_optics_flags_are_not_transferable_sliders_and_must_be_verified(self):
+        lens_result = self.lua.eval('require("Develop").lensResult')
+        current = dict(AutoLateralCA=True, LensProfileEnable=1, LensProfileIsEmbedded=True)
+        self.assertEqual(lens_result(self.lua.table_from(current))[0], "embedded")
+        for state in (dict(AutoLateralCA=0), dict(LensProfileEnable=None), dict(EnableLensCorrections=False),
+                      dict(LensProfileSetup="Custom"), dict(LensProfileIsEmbedded=False), dict(LensProfileEnable=.99)):
+            self.assertEqual(lens_result(self.lua.table_from(dict(current, **state)))[0], "review")
+        for name in ("apply-plan.csv", "preview-plan.csv"):
+            path = self.job / "output" / name
+            path.write_bytes(path.read_bytes().replace(b",1,1,LensDefaults", b",0,1,LensDefaults"))
+        with self.assertRaisesRegex(ValueError, "不一致"):
+            verified_steps(self.job)
+        self.assertIn("镜头校正", self.apply("preview"))
+        self.assertEqual(self.counts(), [0,0,0])
+        self.plan["photos"][0]["global_settings"]["LensProfileEnable"] = 0
+        with self.assertRaisesRegex(ValueError, "unsupported"):
+            self.compile_plan()
+        self.plan["photos"][0].update(global_settings={}, lens_correction={"LensProfileName":"wrong"})
+        with self.assertRaisesRegex(ValueError, "镜头校正"):
+            self.compile_plan()
+        self.assertEqual(self.counts(), [0,0,0])
+
+    def test_rejected_lens_only_write_cannot_approve_the_preview(self):
+        master = self.g.settings(1, False)
+        master.AutoLateralCA = master.LensProfileEnable = 0
+        result = self.request_export()
+        self.job = result.parent
+        self.manifest = load_json(scan_lightroom_manifest(result, self.job))
+        for item, photo in zip(self.plan["photos"], self.manifest["photos"]):
+            item.update(preview_path=photo["preview_path"], global_settings={})
+        self.compile_plan()
+        self.g.ignoreApply = True
+        error = self.apply("preview")
+        self.assertIn("AutoLateralCA", error)
+        self.assertIn(self.g.sourcePath(1), error)
+        self.assertIn("代表照", self.apply("apply"))
+        self.g.ignoreApply = False
+        self.assertFalse(self.apply("preview"))
+        self.assertEqual(self.counts(), [1,0,1])
+
+    def test_optics_revision_does_not_reuse_an_old_preview(self):
+        from portrait_edit.adobe_steps import write_steps
+        from portrait_edit.plan import _prepare, PRE_OPTICS_FIELDS
+        out = self.job / "output"
+        old, rows, _ = _prepare(self.job / "manifest.json", self.job / "ai-edit-plan.json", legacy=True)
+        (out / "normalized-plan.json").write_text(json.dumps(old), "utf-8")
+        write_steps(old, out)
+        for name in ("preview-plan.csv", "apply-plan.csv"):
+            with (out / name).open("w", encoding="utf-8-sig", newline="") as stream:
+                writer = csv.DictWriter(stream, fieldnames=PRE_OPTICS_FIELDS)
+                writer.writeheader()
+                for row in rows:
+                    if name == "apply-plan.csv" or row["representative"]:
+                        writer.writerow(dict(row, revision=old["develop_revision"]))
+        self.assertEqual(verified_steps(self.job)[0]["develop_revision"], old["develop_revision"])
+        self.assertIn("重新 validate", self.apply("preview"))
+        self.compile_plan()
+        self.assertNotEqual(verified_steps(self.job)[0]["develop_revision"], old["develop_revision"])
+        self.assertIn("代表照", self.apply("apply"))
+        self.assertEqual(self.counts(), [0,0,0])
+
+    def test_optional_panel_values_are_bounded_and_not_broadcast(self):
+        requested = dict(PerspectiveVertical=24, ColorGradeMidtoneSat=19, SaturationAdjustmentBlue=-26,
+                         PostCropVignetteAmount=-25, RedHue=-30, GrainAmount=29)
+        for key in requested:
+            self.g.settings(1, False)[key] = 0
+            self.g.settings(2, False)[key] = 0
+        result = self.request_export()
+        self.job = result.parent
+        self.manifest = load_json(scan_lightroom_manifest(result, self.job))
+        for item, photo in zip(self.plan["photos"], self.manifest["photos"]):
+            item.update(preview_path=photo["preview_path"])
+        self.plan["photos"][0]["global_settings"] = requested
+        self.compile_plan()
+        self.assertFalse(self.apply("preview"))
+        self.assertEqual([self.g.settings(1, True)[k] for k in requested], [5,10,-20,-12,-8,15])
+        self.assertTrue(all(self.g.settings(1, False)[k] == 0 for k in requested))
+        self.assertFalse(self.apply("apply"))
+        self.assertTrue(all(self.g.settings(2, True)[k] == 0 for k in requested))
+        self.g.settings(1, True).PerspectiveVertical = 1
+        changed = self.with_plugin(style_sync.sync, self.job, group=["A"])
+        self.assertEqual(changed["status"], "no_supported_changes")
+
+    def test_depth_map_work_is_a_manual_lightroom_step_not_a_written_mask(self):
+        out = self.job / "output"
+        before = (out / "apply-plan.csv").read_bytes()
+        review = dict(panel="镜头模糊", observation="远处路牌抢眼", instruction="检查发梢与深度图",
+                      stop_when="轮廓没有光晕")
+        self.plan["photos"][0]["lightroom_review"] = [review]
+        self.compile_plan()
+        self.assertEqual((out / "apply-plan.csv").read_bytes(), before)
+        for name in ("report.html", "adobe-steps.md"):
+            page = (out / name).read_text("utf-8")
+            self.assertIn("待手工复核，未应用", page)
+            self.assertIn("检查发梢与深度图", page)
+        response = self.with_plugin(automatic.preview, self.job, confirmed=True)
+        item, = response["lightroom_review"]
+        self.assertEqual((item["executor"], item["location"]), ("manual", "镜头模糊"))
+        self.assertIsNone(self.g.settings(1, True).LensBlur)
+        self.assertIsNone(self.g.settings(1, True).MaskGroupBasedCorrections)
+        self.assertIn("检查发梢与深度图", Path(response["comparison"]).read_text("utf-8"))
+        review["settings"] = {"LensBlur": 1}
+        with self.assertRaisesRegex(ValueError, "lightroom_review"):
+            self.compile_plan()
+
     def test_stale_source_and_manually_changed_preview(self):
         self.assertFalse(self.apply("preview"))
         self.g.settings(2, False).Exposure2012 = 0.5
@@ -1421,7 +1578,7 @@ class LightroomWorkflow(unittest.TestCase):
                         continue
                     row = {k: photo[k] for k in ("source_path", "uuid", "catalog_id", "develop_stamp", "style_group")}
                     writer.writerow({**row, "revision": legacy, "representative": int(photo["preview"]),
-                                     **photo["global_settings"]})
+                                     **photo["global_settings"], **photo["lens_correction"]["settings"]})
         historic = [p.read_bytes() for p in paths]
         self.assertFalse(self.apply("preview"))
         self.assertEqual(self.counts(), [1, 0, 1])

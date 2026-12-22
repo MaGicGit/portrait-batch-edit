@@ -6,7 +6,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import frame_report, portrait, skin
+from . import frame_report, optics, portrait, skin
 from .adobe_steps import ASSESSMENT, LABELS, SLIDERS, build_steps
 
 _ICONS = {
@@ -170,7 +170,7 @@ def _settings_table(photo):
     if not changes:
         settings = "".join(f'<span>{_escape(k)} <b>{_escape(v)}</b></span>'
                            for k, v in photo["global_settings"].items())
-        return f'<p class="settings">{settings or "沿用当前全局设置"}</p>'
+        return f'<p class="settings">{settings or "其余滑块沿用当前值"}</p>'
     labels = {"planned": "按方案", "clamped": "已限幅", "skipped": "跳过，沿用原值"}
     columns = ("当前值", "方案目标", "最终值", "变化量")
     rows = []
@@ -180,7 +180,8 @@ def _settings_table(photo):
         cells = "".join(f'<td data-label="{label}">{v}</td>' for label, v in zip(columns, values))
         status = change["status"]
         attention = ' class="attention"' if status != "planned" else ""
-        rows.append(f'<tr{attention}><th scope="row">{_escape(key)}</th>{cells}<td>{labels[status]}</td></tr>')
+        label = f'{SLIDERS.get(key, "")}<small>{_escape(key)}</small>'
+        rows.append(f'<tr{attention}><th scope="row">{label}</th>{cells}<td>{labels[status]}</td></tr>')
     head = "".join(f'<th scope="col">{s}</th>' for s in ("滑块", *columns, "处理"))
     return (f'<div class="table-scroll" role="region" aria-label="滑块对照" tabindex="0">'
             f'<table><thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
@@ -318,6 +319,12 @@ def _photo_detail(index: int, photo: dict, group_anchor: str, steps) -> str:
     review = f'<ol>{proposals}</ol>' if proposals else '<p>无局部调整建议</p>'
     manual = '<span>待人工复核</span>' if proposals else ""
     source = photo["source_path"]
+    lens = photo.get("lens_correction")
+    lens_plan = f'<h4>镜头校正 · 计划</h4><p>{_escape(optics.describe(lens))}</p>' if lens else ""
+    panels = "".join(f'<h4>{_escape(item["panel"])} · 待手工复核，未应用</h4>'
+                     f'<p>{_escape(item["observation"])}　{_escape(item["instruction"])}</p>'
+                     f'<small>停手条件　{_escape(item["stop_when"])}</small>'
+                     for item in photo.get("lightroom_review", []))
     swatches = ""
     samples = photo.get("studio_direction", {}).get("rgb", {})
     for name, label in (("skin", "肤色"), ("outfit", "服装"), ("jewelry", "饰品"), ("background", "背景"),
@@ -340,8 +347,10 @@ def _photo_detail(index: int, photo: dict, group_anchor: str, steps) -> str:
 {swatches}
 {frame_report.detail(photo, index)}
 {_style_detail(photo)}
+{lens_plan}
 <h4>全局显影目标值</h4>
 {_settings_table(photo)}
+{panels}
 <h4>局部精修建议{manual}</h4>
 {review}
 {_step_summary(steps.get(source))}

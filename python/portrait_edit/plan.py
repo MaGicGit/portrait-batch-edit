@@ -11,17 +11,19 @@ from pathlib import Path, PureWindowsPath
 
 from jsonschema import Draft202012Validator
 
-from . import framing, style
+from . import framing, optics, style
 from .adobe_steps import build_steps, write_steps
 from .formats import digest as _digest, load_json, path_key as _norm_path
 from .report import write_report
 from .scanner import read_lightroom_manifest
 
 RESOURCES = Path(__file__).parent
-BOUNDS = json.loads((RESOURCES / "develop-settings.json").read_text("utf-8"))["settings"]
+BOUNDS = optics.DEVELOP["settings"]
 SCHEMA = Draft202012Validator(json.loads((RESOURCES / "edit-plan.schema.json").read_text("utf-8")))
 IDENTITY_FIELDS = ("source_path", "uuid", "catalog_id", "develop_stamp", "style_group")
-CSV_FIELDS = ["revision", *IDENTITY_FIELDS, "representative", *BOUNDS]
+CSV_FIELDS = ["revision", *IDENTITY_FIELDS, "representative", *BOUNDS, *optics.TARGETS]
+# The last numeric slider exported by plugin 0.7. Old deliveries can still be verified.
+PRE_OPTICS_FIELDS = CSV_FIELDS[:CSV_FIELDS.index("ParametricHighlights") + 1]
 REVIEW_DETAILS = ("location", "observation", "stop_when")
 
 
@@ -65,7 +67,7 @@ def _review_settings(source, requested, warnings):
     return safe, changes
 
 
-def _normalize(manifest, plan, *, job=None):
+def _normalize(manifest, plan, *, job=None, legacy=False):
     error = next(SCHEMA.iter_errors(plan), None)
     if error:
         raise ValueError(f"{error.json_path}: {error.message}")
@@ -119,6 +121,8 @@ def _normalize(manifest, plan, *, job=None):
             raise ValueError(f"{path}: 方案 UUID 与清单不匹配")
         if item["style_group"] not in groups:
             raise ValueError(f"Unknown group for {path}: {item['style_group']}")
+        if "lens_correction" in item:
+            raise ValueError(f"{path} · 镜头校正由清单逐张生成，请勿手填配置文件或使用已归一化的方案")
         requested = item["global_settings"]
         if inputs:
             base, _ = _review_settings(source, requested, [])
@@ -127,6 +131,7 @@ def _normalize(manifest, plan, *, job=None):
         safe, changes = _review_settings(source, requested, warnings)
         normalized.append({**item, "source_path": source["source_path"],
                            "preview_path": source["preview_path"], "global_settings": safe,
+                           **({} if legacy else {"lens_correction": optics.plan(source)}),
                            "setting_changes": changes, "captured_at": source.get("captured_at"),
                            "manifest_order": position,
                            **{k: source.get(k) or "" for k in ("uuid", "catalog_id", "develop_stamp")}})
@@ -168,6 +173,7 @@ def _normalize(manifest, plan, *, job=None):
 def _application_row(photo):
     # Represent equivalent slider inputs (including signed zero) identically in both CSVs.
     return {**{k: photo[k] for k in IDENTITY_FIELDS}, "representative": int(photo["preview"]),
+            **photo.get("lens_correction", {}).get("settings", {}),
             **{k: float(v) or 0.0 for k, v in photo["global_settings"].items()}}
 
 
@@ -211,10 +217,12 @@ def _publish(stage, out, names):
 
 
 def _csv_matches(out, rows, revision):
+    fields = CSV_FIELDS if "LensProfileEnable" in rows[0] else PRE_OPTICS_FIELDS
+
     def read(name):
         with (out / name).open(encoding="utf-8-sig", newline="") as file:
             reader = csv.DictReader(file)
-            if reader.fieldnames != CSV_FIELDS:
+            if reader.fieldnames != fields:
                 raise ValueError("unexpected CSV header")
             return list(reader)
 
@@ -223,10 +231,14 @@ def _csv_matches(out, rows, revision):
         return False
     actual = []
     for row in full:
-        if row["revision"] != revision or row["representative"] not in ("0", "1") or None in row:
+        if (row["revision"] != revision or row["representative"] not in ("0", "1")
+                or None in row or None in row.values()):
+            return False
+        if any(row[k] != str(v) for k, v in optics.TARGETS.items() if k in fields):
             return False
         actual.append({**{k: row[k] for k in IDENTITY_FIELDS}, "representative": int(row["representative"]),
-                       **{k: float(row[k]) for k in BOUNDS if row[k] != ""}})
+                       **{k: v for k, v in optics.TARGETS.items() if k in fields},
+                       **{k: float(row[k]) for k in BOUNDS if row.get(k) not in (None, "")}})
     return sorted(actual, key=lambda row: row["source_path"]) == rows
 
 
@@ -256,13 +268,13 @@ def _legacy_csv_revision(out, rows, revision, baselines):
     return None
 
 
-def _prepare(manifest_path, plan_path):
+def _prepare(manifest_path, plan_path, *, legacy=False):
     manifest = load_json(manifest_path)
     if "selection" in manifest:
         original = manifest.get("source_manifest")
         if not original or read_lightroom_manifest(Path(original)) != manifest:
             raise ValueError("批次清单与按星级导出的原片不一致，请重新核对导出清单")
-    plan = _normalize(manifest, load_json(plan_path), job=Path(manifest_path).resolve().parent)
+    plan = _normalize(manifest, load_json(plan_path), job=Path(manifest_path).resolve().parent, legacy=legacy)
     framing.compile_plan(plan, manifest)
     rows = sorted((_application_row(photo) for photo in plan["photos"]), key=lambda row: row["source_path"])
     # Older manifests may supply slider baselines without a Lightroom Develop fingerprint.
@@ -278,7 +290,12 @@ def verified_steps(job: Path) -> tuple[dict, str]:
     """Reconstruct from inputs. Neither an exported instruction nor a CLI flag grants consent."""
     out = job / "output"
     with _publication_lock(out):
-        plan, rows, baselines = _prepare(job / "manifest.json", job / "ai-edit-plan.json")
+        existing = load_json(out / "normalized-plan.json")
+        prior = existing.get("photos")
+        if not isinstance(prior, list) or not prior or not all(isinstance(p, dict) for p in prior):
+            raise ValueError("原始输入与归一化方案不一致，请重新 validate")
+        plan, rows, baselines = _prepare(job / "manifest.json", job / "ai-edit-plan.json",
+                                        legacy=not any("lens_correction" in p for p in prior))
         legacy = None if framing.delivery_enabled(plan) else _legacy_csv_revision(
             out, rows, plan["develop_revision"], baselines)
         if legacy:
@@ -291,7 +308,7 @@ def verified_steps(job: Path) -> tuple[dict, str]:
         # and review_revision already include the same setting.
         if "retouch_strength" in steps and "retouch_strength" not in published:
             published["retouch_strength"] = steps["retouch_strength"]
-        if (_digest(load_json(out / "normalized-plan.json")) != _digest(plan)
+        if (_digest(existing) != _digest(plan)
                 or _digest(published) != _digest(steps)
                 or not _csv_matches(out, rows, steps["csv_revision"])):
             raise ValueError("方案或 CSV 与原始输入不一致，请重新 validate")

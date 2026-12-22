@@ -1,5 +1,10 @@
 {
   "schema_version": "1.0",
+  "lens_correction": {
+    "AutoLateralCA": 1,
+    "LensProfileEnable": 1,
+    "LensProfileSetup": "LensDefaults"
+  },
   "settings": {
     "Exposure2012": {
       "min": -1.0,
@@ -134,9 +139,48 @@
     "ParametricHighlights": {
       "min": -15,
       "max": 15
-    }
+    },
+    "HueAdjustmentRed": {"min": -8, "max": 8},
+    "SaturationAdjustmentRed": {"min": -12, "max": 8},
+    "LuminanceAdjustmentRed": {"min": -10, "max": 10},
+    "LuminanceAdjustmentYellow": {"min": -15, "max": 15},
+    "HueAdjustmentAqua": {"min": -15, "max": 15},
+    "SaturationAdjustmentAqua": {"min": -20, "max": 10},
+    "LuminanceAdjustmentAqua": {"min": -15, "max": 15},
+    "HueAdjustmentBlue": {"min": -15, "max": 15},
+    "SaturationAdjustmentBlue": {"min": -20, "max": 10},
+    "LuminanceAdjustmentBlue": {"min": -15, "max": 15},
+    "HueAdjustmentPurple": {"min": -12, "max": 12},
+    "SaturationAdjustmentPurple": {"min": -15, "max": 10},
+    "LuminanceAdjustmentPurple": {"min": -12, "max": 12},
+    "HueAdjustmentMagenta": {"min": -12, "max": 12},
+    "SaturationAdjustmentMagenta": {"min": -15, "max": 10},
+    "LuminanceAdjustmentMagenta": {"min": -12, "max": 12},
+    "SplitToningShadowHue": {"min": 0, "max": 359, "review_delta": 25},
+    "SplitToningShadowSaturation": {"min": 0, "max": 12},
+    "ColorGradeShadowLum": {"min": -10, "max": 10},
+    "ColorGradeMidtoneHue": {"min": 0, "max": 359, "review_delta": 25},
+    "ColorGradeMidtoneSat": {"min": 0, "max": 10},
+    "ColorGradeMidtoneLum": {"min": -10, "max": 10},
+    "SplitToningHighlightHue": {"min": 0, "max": 359, "review_delta": 25},
+    "SplitToningHighlightSaturation": {"min": 0, "max": 12},
+    "ColorGradeHighlightLum": {"min": -10, "max": 10},
+    "SplitToningBalance": {"min": -20, "max": 20},
+    "ColorGradeBlending": {"min": 30, "max": 70},
+    "PerspectiveVertical": {"min": -5, "max": 5},
+    "PerspectiveHorizontal": {"min": -5, "max": 5},
+    "PostCropVignetteAmount": {"min": -12, "max": 8},
+    "GrainAmount": {"min": 0, "max": 15},
+    "ShadowTint": {"min": -6, "max": 6},
+    "RedHue": {"min": -8, "max": 8},
+    "RedSaturation": {"min": -8, "max": 8},
+    "GreenHue": {"min": -8, "max": 8},
+    "GreenSaturation": {"min": -8, "max": 8},
+    "BlueHue": {"min": -8, "max": 8},
+    "BlueSaturation": {"min": -8, "max": 8}
   },
   "notes": [
+    "Lens correction is fixed per virtual copy. Lightroom resolves LensDefaults from that photo. Never transfer a profile name.",
     "Values are absolute Lightroom slider positions. Omitted sliders inherit their source settings.",
     "Conservative project bounds. Clamping is recorded in the review report."
   ]

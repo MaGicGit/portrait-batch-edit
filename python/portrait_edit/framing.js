@@ -88,6 +88,10 @@
       ctx.translate(ox+w*s/2, oy+h*s/2);
       ctx.rotate(rad(e.angle || 0));
       ctx.lineWidth=1.6;
+      ctx.strokeStyle="#dcacff";
+      for (const {box:[a,b,c,d]} of photo.framing.background_protect || []) {
+        ctx.strokeRect((a-.5)*w*s,(b-.5)*h*s,(c-a)*w*s,(d-b)*h*s);
+      }
       for (const person of photo.framing.subjects) {
         for (const type of ["protect","caution"]) {
           ctx.strokeStyle = type === "protect" ? "#68ede1" : "#ffba64";
@@ -110,6 +114,9 @@
     if (w*h+1e-8 < limits.min_area) blocked.push("保留面积低于 " + pct(limits.min_area));
     const [ax,ay] = rotate(...photo.framing.anchor,a);
     if (outside(ax,ay,ax,ay,x,y,x+w,y+h)) blocked.push("视觉中心在框外");
+    for (const region of photo.framing.background_protect || []) {
+      if (outside(...bounds(region.box,a),x,y,x+w,y+h)) blocked.push("切入特色背景 · " + region.label);
+    }
     for (const person of photo.framing.subjects) {
       for (const type of ["protect","caution"]) {
         for (const region of person[type] || []) {
@@ -200,7 +207,7 @@
     el("path").textContent=photo.source_path;
     el("caption").textContent=photo.style_group + "　" + data.shots[photo.framing.shot] +
       (photo.preview ? "　代表照" : "") + "　" + photo.framing.subjects.length + " 位人物";
-    el("reason").textContent=photo.framing.reason;
+    el("reason").textContent=[photo.framing.reason,photo.background_note].filter(Boolean).join("　");
     el("details").href="#photo-" + photo.index;
     for (const button of el("strip").children) button.setAttribute("aria-pressed",String(button.idx===index));
     const preview = new Image();

@@ -48,6 +48,7 @@ def delivery_rows(project, manifest):
             size = delivery._output_size(frame["size"] if frame else row["size"], settings["long_edge"])
             if (not item or item["file_name"] != name or item.get("framing") != frame or item["size"] != size
                     or item["representative"] != photo["preview"] or item["actions"] != row["actions"]
+                    or any(item.get(k) != row.get(k) for k in ("lens_status", "lens_detail"))
                     or any(item[k] != row[k] for k in ("source_path", "copy_uuid", "catalog_id", "copy_stamp"))
                     or item["input_sha256"] != row["sha256"] or item["input_size"] != row["size"]
                     or item["style_group"] != photo["style_group"] or item.get("photoshop") != row.get("photoshop")):
@@ -78,6 +79,8 @@ def coords(xy, size, frame, *, inverse=False):
 
 def _signals(entry, photo):
     row, frame, issues = entry["row"], entry["frame"], []
+    if row.get("lens_status") == "review":
+        issues.append("镜头校正 · " + row["lens_detail"])
     ps = row.get("photoshop", {})
     for event in ps.get("history", []):
         issues.append("精修曾回退 · " + event["reason"])

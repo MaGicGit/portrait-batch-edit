@@ -22,12 +22,14 @@ STYLES = {"natural": ("自然纪实", .985, .34, .08), "classic": ("经典人像
 AUTO = {"environment": "environment", "full": "classic", "half": "classic", "close": "natural",
         "interaction": "children", "detail": "natural"}
 ORIGINAL = {"center": [.5, .5], "scale": 1., "angle": 0.}
+BACKGROUND_MIN_AREA = .90
 
 
 def _identity(photo, obs):
     if len({s["id"] for s in obs["subjects"]}) != len(obs["subjects"]):
         raise ValueError("同一张照片的人物编号不能重复")
     boxes = [s["box"] for s in obs["subjects"]] + [e["box"] for e in obs.get("edges", [])]
+    boxes += [part["box"] for part in obs.get("background_protect", [])]
     boxes += [part["box"] for s in obs["subjects"] for k in ("protect", "caution") for part in s.get(k, [])]
     if any(r-l < 1e-6 or b-t < 1e-6 for l, t, r, b in boxes):
         raise ValueError("构图区域必须按左、上、右、下提供非空矩形")
@@ -160,6 +162,8 @@ def _candidate(obs, ratio, size, style, angle, limits, goal, messages):
     edit = _solve(obs, ratio, size, angle, goal, limits["min_area"])
     if edit is None and angle:
         messages = [*messages, "校平会损失保护区域或过多像素，保留原角度"]
+        if obs.get("background_protect") and ratio == "original":
+            goal = _metrics(obs, size, 0., [0, 0, 1, 1])
         edit = _solve(obs, ratio, size, 0., goal, limits["min_area"])
     if edit is None:
         edit = ORIGINAL
@@ -174,7 +178,10 @@ def _variant(obs, ratio, size, config, limits, memory, source):
         return dict(selected=choice, alternatives=[], ratio="full", omitted=ratio not in ("original", "full"))
     angle, notes = geo.straighten(obs.get("guide"), size)
     style = obs.get("style", config.get("style", "auto"))
-    if style == "auto":
+    if obs.get("background_protect"):
+        # Favour the widest view. A tighter reference or series may not displace the scenery.
+        style = "environment"
+    elif style == "auto":
         style = AUTO[obs["shot"]]
     goal = _goal(obs, style, size, ratio, angle)
     if key := obs.get("reference"):
@@ -200,6 +207,10 @@ def _variant(obs, ratio, size, config, limits, memory, source):
             target = dict(target, y=1-target["y"])
         goal = _blend(goal, target, config.get("sync_strength", .8))
         notes.append("同步同景别构图 · " + str(leader["manifest_order"]+1).zfill(3))
+    if obs.get("background_protect"):
+        goal = dict(goal, height=_height(obs, size, angle) / geo.fit(ratio, size)[1])
+        if ratio == "original":
+            goal["x"], goal["y"] = geo.rotate(obs["anchor"], size, angle)
     choices = [_candidate(obs, ratio, size, style, angle, limits, goal, notes)]
     for alternative in ("natural", "emotion", "editorial", "environment"):
         alt = _candidate(obs, ratio, size, alternative, angle, limits,
@@ -246,8 +257,8 @@ def compile_plan(plan, manifest):
     memory = (inputs.get("memory") or {}).get("framing", {})
     if set(config.get("references", {})) - inputs.get("references", {}).keys():
         raise ValueError("构图参考图未绑定到已核验的风格快照")
-    limits = {"min_area": config.get("min_area", .5)}
-    limits.update({k: config[k] for k in ("min_short_edge", "min_long_edge") if k in config})
+    batch_limits = {"min_area": config.get("min_area", .5)}
+    batch_limits.update({k: config[k] for k in ("min_short_edge", "min_long_edge") if k in config})
     photos = plan["photos"]
     leaders = {}
     for p in sorted(photos, key=lambda p: (not p["preview"], p["manifest_order"])):
@@ -276,6 +287,9 @@ def compile_plan(plan, manifest):
         if any(v.get("sync") for v in overrides.values()) and not (p["preview"] and obs.get("series")):
             raise ValueError("只能从标明连拍组的代表照同步构图意图")
         size, stamp = _identity(p, obs)
+        limits = batch_limits.copy()
+        if obs.get("background_protect"):
+            limits["min_area"] = max(limits["min_area"], BACKGROUND_MIN_AREA)
         source = manifest["photos"][p["manifest_order"]]
         estimate = [source.get("width"), source.get("height")]
         if not all(type(v) is int and v > 0 for v in estimate):
@@ -321,6 +335,14 @@ def application_revision(plan):
 
 def selected_frames(photo):
     return [(ratio, variant) for ratio, variant in photo["frame_plan"]["variants"].items() if not variant["omitted"]]
+
+
+def background_note(photo):
+    parts = photo["framing"].get("background_protect", [])
+    if not parts:
+        return ""
+    labels = "、".join(part["label"] for part in parts)
+    return f'保护特色背景 · {labels}，至少保留 {photo["frame_plan"]["limits"]["min_area"]:.0%}'
 
 
 def summary(steps):

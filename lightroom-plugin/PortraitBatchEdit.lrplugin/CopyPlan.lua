@@ -5,7 +5,7 @@ local LrPathUtils = import "LrPathUtils"
 local Csv = require "Csv"
 local Develop = require "Develop"
 
-local function readPlans(path)
+local function readPlans(path, sync)
     local dir = LrPathUtils.parent(path)
     local function read(name)
         return assert(LrFileUtils.readFile(LrPathUtils.child(dir, name)), "找不到 " .. name)
@@ -18,7 +18,7 @@ local function readPlans(path)
     local meta = {revision=true, source_path=true, uuid=true, catalog_id=true, develop_stamp=true,
                   style_group=true, representative=true}
     for _, key in ipairs(header) do
-        assert(meta[key] or Develop.bounds[key], "未知 CSV 字段 " .. key)
+        assert(meta[key] or Develop.bounds[key] or Develop.optics[key], "未知 CSV 字段 " .. key)
     end
     for key in pairs(meta) do assert(rows[1][key], "请用新版 validate 重新导出 CSV") end
 
@@ -40,7 +40,7 @@ local function readPlans(path)
                 assert(row[key] == other[key], "预览与批量方案不一致，请重新运行 validate")
             end
         end
-        row.settings = Develop.settings(row)
+        row.settings = Develop.settings(row, sync)
     end
     assert(count == #preview, "预览照片数量不匹配")
     for group, n in pairs(groups) do assert(n == 1, "每组需要一张代表照 " .. group) end
@@ -116,10 +116,15 @@ local function applyOne(catalog, item, name)
     end
     catalog:withWriteAccessDo("AI 人像显影", function()
         assert(matches(copy, source), "虚拟副本身份校验失败")
-        if next(row.settings) then copy:applyDevelopSettings(row.settings, "AI Portrait Retoucher") end
+        local panel = copy:getDevelopSettings().EnableLensCorrections
+        if Develop.flag(panel) == 0 then
+            row.settings.EnableLensCorrections = panel == 0 and 1 or true
+        end
+        copy:applyDevelopSettings(row.settings, "AI Portrait Retoucher")
     end)
     local applied = copy:getDevelopSettings()
-    Develop.verify(applied, row.settings)
+    Develop.verify(applied, row.settings, row.source_path)
+    item.lensStatus, item.lensDetail = Develop.lensResult(applied)
     local stamp = Develop.stamp(applied)
     catalog:withWriteAccessDo("记录已完成的虚拟副本", function()
         catalog:setPropertyForPlugin(_PLUGIN, item.key, assert(copy:getRawMetadata("uuid")))
@@ -135,16 +140,27 @@ return function(context, path, request)
     local file = LrPathUtils.leafName(path)
     local preview = file == "preview-plan.csv"
     assert(preview or file == "apply-plan.csv", "请选择 validate 生成的预览或批量 CSV")
-    local rows, digest, reps = readPlans(path)
+    local sync = request and request.phase == "sync"
+    local rows, digest, reps = readPlans(path, sync)
     if request then
         assert(request.digest == digest and request.revision == rows[1].revision, "应用文件在预检后已更改")
     end
     local catalog = LrApplication.activeCatalog()
     local catalogId = Develop.digest(catalog:getPath())
     local name = "AI Retouch " .. digest
-    local sync = request and request.phase == "sync"
     assert(not sync or preview, "只能同步代表照")
     local work, seen, existing, targets = {}, {}, 0, {}
+    local review = {}
+    local function checkLens(item)
+        if item.lensStatus == "review" then
+            review[#review+1] = item.row.source_path .. " · " .. item.lensDetail
+        end
+    end
+    local function reviewMessage()
+        if #review == 0 then return "" end
+        return "\n镜头校正需复核 " .. #review .. " 张\n" .. table.concat(review, "\n", 1, math.min(#review, 8))
+               .. (#review > 8 and "\n仅列前 8 张，请在修改照片模块逐张核实。" or "")
+    end
     for _, row in ipairs(rows) do
         assert(row.catalog_id == "" or row.catalog_id == catalogId, "请打开导出该批次时使用的 Lightroom 目录")
         local source = checkSource(catalog, row)
@@ -184,19 +200,28 @@ return function(context, path, request)
             targets[#targets + 1] = item
         end
         if not preview or row.representative == "1" then
-            if done then existing = existing + 1 else work[#work + 1] = item end
+            if done then
+                existing = existing + 1
+                if not request then
+                    item.lensStatus, item.lensDetail = Develop.lensResult(done:getDevelopSettings())
+                    checkLens(item)
+                end
+            else
+                work[#work + 1] = item
+            end
         end
     end
     -- Read-only. In particular never resume an incomplete preview or change the selection.
     if sync then return targets end
     if #work == 0 and not request then
-        LrDialogs.message("本版副本已就绪", "已存在 " .. existing .. " 张\n副本名称 " .. name, "info")
+        LrDialogs.message("本版副本已就绪", "已存在 " .. existing .. " 张\n副本名称 " .. name .. reviewMessage(), "info")
         return
     end
     local title = preview and "创建每组的代表照预览？" or "已检查并认可此版本的代表照效果？"
     local extra = request and ("\n导出 " .. #targets .. " 张显影副本到 " .. request.workdir) or ""
     local answer = LrDialogs.confirm(title,
-        reps .. " 个风格组，新建或续做 " .. #work .. " 张，沿用已完成 " .. existing .. " 张。\n副本名称 " .. name .. extra,
+        reps .. " 个风格组，新建或续做 " .. #work .. " 张，沿用已完成 " .. existing .. " 张。" ..
+        "\n逐张移除色差，并按本片镜头信息启用配置文件校正。\n副本名称 " .. name .. extra,
         preview and "生成预览" or "确认并批量应用", "取消")
     if answer ~= "ok" then return end
     local function live()
@@ -208,7 +233,10 @@ return function(context, path, request)
     for i, item in ipairs(work) do
         if progress:isCanceled() or not live() then break end
         progress:setCaption(i .. " / " .. #work .. "   " .. item.row.source_path)
-        if applyOne(catalog, item, name) then applied = applied + 1 end
+        if applyOne(catalog, item, name) then
+            applied = applied + 1
+            if not request then checkLens(item) end
+        end
         progress:setPortionComplete(i, #work)
     end
     progress:done()
@@ -218,12 +246,14 @@ return function(context, path, request)
             checkSource(catalog, item.row)
             item.copy = assert(completedCopy(catalog, item, false), "未找到正确的虚拟副本")
             item.stamp = catalog:getPropertyForPlugin(_PLUGIN, item.key .. "_stamp")
-            assert(item.stamp == Develop.stamp(item.copy:getDevelopSettings()),
+            local settings = item.copy:getDevelopSettings()
+            assert(item.stamp == Develop.stamp(settings),
                    "副本已手调或缺少原显影指纹，请人工复核 " .. item.row.source_path)
+            item.lensStatus, item.lensDetail = Develop.lensResult(settings)
         end
         return targets
     end
     LrDialogs.message("AI 人像批量修图", "本次完成 " .. applied .. " 张，已存在 " .. existing ..
         " 张，待完成 " .. (#work - applied) .. " 张。\n副本名称 " .. name ..
-        (preview and "\n请在修改照片模块检查各组代表照。" or ""), "info")
+        (preview and "\n请在修改照片模块检查各组代表照。" or "") .. reviewMessage(), "info")
 end

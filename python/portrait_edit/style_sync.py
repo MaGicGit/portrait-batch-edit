@@ -24,7 +24,7 @@ def _readback(row, source, photo, sliders, warnings):
     if row["original_stamp"] == row["copy_stamp"]:
         return changes
     for key in sorted(BOUNDS):
-        first, last = row["before_" + key], row["after_" + key]
+        first, last = row.get("before_" + key), row.get("after_" + key)
         if not first or not last:
             if first != last:
                 warnings.append(f"{path} · {key} 缺少前后可比读数，跳过")
@@ -115,7 +115,7 @@ def sync(job, *, run=None, group=(), slider=(), strength=1.0, framing=False):
     if (verified_steps(job) != (steps, stamp) or digest(load_json(job / "manifest.json")) != digest(manifest)
             or digest(load_json(job / "ai-edit-plan.json")) != digest(raw)):
         raise ValueError("读取手调期间原方案或清单已改变，请重新核对")
-    rows = adobe_run._read_manifest(folder, "preview", steps, stamp)
+    rows = adobe_run._read_manifest(folder, "preview", steps, stamp, sync=True)
     warnings, samples = [], {}
     for row in rows:
         old = previous.get(row["uuid"])

@@ -77,6 +77,8 @@ def preview(job, *, confirmed=False, photoshop=False):
         raise ValueError("缺少完整的 Lightroom 照片身份，请重新导出预览")
     result = {"job": str(job), "output": settings, "plan_report": str(paths["report"]),
               "photo_count": len(check["photos"]), "representatives": sum(p["preview"] for p in check["photos"]),
+              "lightroom_review": [dict(source_path=p["source_path"], uuid=p["uuid"], **s)
+                                   for p in check["photos"] for s in p["lightroom_review"]],
               "develop_revision": check["develop_revision"]}
     if "framing" in check:
         result["framing"] = check["framing"]
@@ -97,6 +99,7 @@ def preview(job, *, confirmed=False, photoshop=False):
     if photoshop:
         return {**result, **photoshop_run.execute(job, run["run"], apply=True)}
     return {**result, "status": "awaiting_review", "run": run["run"], "comparison": run["report"],
+            "lens_review": run["lens_review"],
             **({"framing_proofs": run["framing_proofs"]} if "framing_proofs" in run else {})}
 
 

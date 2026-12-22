@@ -125,7 +125,9 @@ class FramePlanTests(unittest.TestCase):
         self.assertIn("framing-edits.json", html)
         self.assertNotIn("</script><img onerror", html)
         self.assertNotIn("<script src=", html)
-        self.assertNotIn("Crop", self.files["apply_csv"].read_text("utf-8"))
+        # Post-crop vignetting is an Effects slider, independent of the actual crop rectangle.
+        header = self.files["apply_csv"].read_text("utf-8-sig").splitlines()[0]
+        self.assertNotIn("Crop", header.replace("PostCropVignetteAmount", ""))
         self.assertEqual(self.validate(), first)
         self.assertEqual(html, self.files["report"].read_text("utf-8"))
         self.assertEqual(first["frame_sequence"]["missing"], ["interaction"])
@@ -206,6 +208,35 @@ class FramePlanTests(unittest.TestCase):
             geo.resolve(b,"original",[4000,6000])
         self.plan["framing"]["ratios"] = ["1:1"]
         self.assertEqual([r for r,_ in framing.selected_frames(self.validate()["photos"][0])],["full"])
+
+    def test_scenery_is_protected_per_photo_across_series_ratios_and_manual_edits(self):
+        self.plan["framing"].update(style="emotion", sync_strength=1)
+        a, b, _ = self.plan["photos"]
+        a["framing"]["overrides"] = {"original": dict(center=[.5,.5], scale=.78, angle=0, sync=True)}
+        b["framing"].update(background_protect=[dict(label="山顶与云海", box=[.01,0,.66,.11])],
+                            guide=dict(axis="horizontal", start=[0,.6], end=[1,.62]))
+        plan = self.validate()
+        first, second, last = [p["frame_plan"] for p in plan["photos"]]
+        self.assertEqual([p["limits"]["min_area"] for p in (first,second,last)], [.5,.9,.5])
+        v = second["variants"]
+        self.assertEqual(v["original"]["selected"]["edit"], framing.ORIGINAL)
+        self.assertIn("山顶与云海", self.files["report"].read_text("utf-8"))
+        self.assertIn("山顶与云海", self.files["adobe_markdown"].read_text("utf-8"))
+        self.assertTrue(v["1:1"]["selected"]["blocked"])
+        with self.assertRaisesRegex(ValueError, "保留面积不足 90%"):
+            framing.check_ready(plan)
+        b["framing"]["overrides"] = {"original":dict(center=[.5,.5],scale=.98,angle=0),
+                                     "4:5":dict(keep=True), "1:1":dict(keep=True)}
+        with self.assertRaisesRegex(ValueError, "特色背景 · 山顶与云海"):
+            framing.check_ready(self.validate())
+        b["framing"]["overrides"]["original"] = dict(keep=True)
+        self.plan["framing"]["min_area"] = .96
+        protected = self.validate()["photos"][1]
+        self.assertEqual(protected["frame_plan"]["limits"]["min_area"], .96)
+        self.assertEqual(geo.resolve(protected,"original",[4000,6000])["area"], 1)
+        b["framing"]["background_protect"][0]["box"] = [.7,0,.3,.1]
+        with self.assertRaisesRegex(ValueError, "矩形"):
+            self.validate()
 
     def test_reference_target_and_same_shot_memory(self):
         ref = self.job / "sample.png"

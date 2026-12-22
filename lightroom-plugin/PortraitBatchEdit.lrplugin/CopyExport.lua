@@ -63,6 +63,8 @@ return function(context, row, running)
         for key in pairs(Develop.bounds) do keys[#keys + 1] = key end
         table.sort(keys)
         for _, key in ipairs(keys) do lines[1] = lines[1] .. ",before_" .. key .. ",after_" .. key end
+    else
+        lines[1] = lines[1] .. ",lens_status,lens_detail"
     end
     local progress = LrDialogs.showModalProgressDialog {
         title = "正在导出已显影虚拟副本", functionContext = context, cannotCancel = false,
@@ -80,6 +82,9 @@ return function(context, row, running)
                 values[#values + 1] = type(item.before[key]) == "number" and item.before[key] or ""
                 values[#values + 1] = item.after[key] or ""
             end
+        else
+            values[#values + 1] = item.lensStatus
+            values[#values + 1] = item.lensDetail
         end
         for j, value in ipairs(values) do values[j] = Csv.quote(value) end
         lines[#lines + 1] = table.concat(values, ",")

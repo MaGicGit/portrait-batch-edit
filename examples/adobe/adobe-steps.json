@@ -1,6 +1,6 @@
 {
-  "csv_revision": "e3e89d5d98179dcb3e993665fbe7ae5b9fe741094996d288363e2bd6efcf471b",
-  "develop_revision": "e3e89d5d98179dcb3e993665fbe7ae5b9fe741094996d288363e2bd6efcf471b",
+  "csv_revision": "0c0cf07deecbf43a0461f0e71f5cdd2246ea65a7ff51b301270ea9eb8e8a1eaf",
+  "develop_revision": "0c0cf07deecbf43a0461f0e71f5cdd2246ea65a7ff51b301270ea9eb8e8a1eaf",
   "example_only": true,
   "global_style_summary": "",
   "photos": [
@@ -12,7 +12,21 @@
           "action": "apply_develop",
           "executor": "lightroom_classic",
           "id": "L1",
-          "instruction": "确认后由插件按同版 CSV 写入最终绝对值，未列滑块继承原片。",
+          "instruction": "示例机身 / 85mm F1.8。移除色差（关 → 开），启用配置文件校正（关 → 开）。由 Lightroom 按本片元数据匹配，检查配置文件、轮廓和画面四角。确认后由插件按同版 CSV 写入最终绝对值，未列滑块继承原片。",
+          "lens_correction": {
+            "camera_model": "示例机身",
+            "current": {
+              "AutoLateralCA": 0,
+              "LensProfileEnable": 0
+            },
+            "file_format": "RAW",
+            "lens": "85mm F1.8",
+            "settings": {
+              "AutoLateralCA": 1,
+              "LensProfileEnable": 1,
+              "LensProfileSetup": "LensDefaults"
+            }
+          },
           "location": "全图",
           "observation": "眼窝略暗，额头原有亮面仍需保留。",
           "setting_changes": {
@@ -110,7 +124,7 @@
       "uuid": "demo-42"
     }
   ],
-  "review_revision": "848ec71879813333d6c6f5a45aba1df7cd7d2e3f74dc304d6e560cb5d650cbef",
+  "review_revision": "29ced347cf5c7be88bf2492b8c57e59431a992ac77f75d787d2864f702f8db8c",
   "schema_version": "adobe-steps/1",
   "style_groups": [
     {

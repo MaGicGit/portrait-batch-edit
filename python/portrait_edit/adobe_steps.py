@@ -8,7 +8,7 @@ import math
 import re
 from pathlib import Path
 
-from . import framing, portrait, skin
+from . import framing, optics, portrait, skin
 
 
 TARGETS = {"facial_skin": "人物 → 面部皮肤", "iris_pupil": "人物 → 虹膜和瞳孔",
@@ -23,11 +23,22 @@ SLIDERS = {
     "ParametricHighlights": "曲线高光", "ParametricLights": "曲线亮色调",
     "ParametricDarks": "曲线暗色调", "ParametricShadows": "曲线阴影",
     **{f"{kind}Adjustment{color}": cn + label
-       for color, cn in (("Orange", "橙色"), ("Yellow", "黄色"), ("Green", "绿色"))
-       for kind, label in (("Hue", "色相"), ("Saturation", "饱和度"), ("Luminance", "明亮度"))}
+       for color, cn in (("Red", "红色"), ("Orange", "橙色"), ("Yellow", "黄色"), ("Green", "绿色"),
+                         ("Aqua", "浅绿色"), ("Blue", "蓝色"), ("Purple", "紫色"), ("Magenta", "洋红色"))
+       for kind, label in (("Hue", "色相"), ("Saturation", "饱和度"), ("Luminance", "明亮度"))},
+    "SplitToningShadowHue": "阴影色相", "SplitToningShadowSaturation": "阴影饱和度",
+    "ColorGradeShadowLum": "阴影亮度", "ColorGradeMidtoneHue": "中间调色相",
+    "ColorGradeMidtoneSat": "中间调饱和度", "ColorGradeMidtoneLum": "中间调亮度",
+    "SplitToningHighlightHue": "高光色相", "SplitToningHighlightSaturation": "高光饱和度",
+    "ColorGradeHighlightLum": "高光亮度", "SplitToningBalance": "颜色分级平衡", "ColorGradeBlending": "颜色分级混合",
+    "PerspectiveVertical": "垂直透视", "PerspectiveHorizontal": "水平透视",
+    "PostCropVignetteAmount": "裁剪后暗角数量", "GrainAmount": "颗粒数量", "ShadowTint": "校准阴影色调",
+    **{color + kind: cn + "原色" + label for color, cn in (("Red", "红"), ("Green", "绿"), ("Blue", "蓝"))
+       for kind, label in (("Hue", "色相"), ("Saturation", "饱和度"))}
 }
 SLIDER_ORDER = {k: i for i, k in enumerate(SLIDERS)}
 LABELS = {"apply_develop": "全局显影 · Lightroom 虚拟副本", "preserve": "保留原状",
+          "panel_review": "Lightroom 面板 · 待手工复核，未应用",
           "local_suggestion": "局部蒙版 · 手工建议，未应用", "check_original": "原片 1:1 复核 · 禁止自动修复",
           "retouch": "Photoshop 手工精修", "masked_tone": "Adobe 试调背景 · 需授权",
           "remove_blemishes": "Adobe 整图祛瑕 · 需单独授权", "clone_patch": "本机 Photoshop · 邻近取样点修",
@@ -42,7 +53,8 @@ ASSESSMENT = {"missing": "尚未评估 Photoshop 候选", "empty": "已评估，
 def _photo_steps(photo, strength, refs, samples):
     notes = photo.get("notes", "").strip()
     changes = photo["setting_changes"]
-    develop = bool(photo["global_settings"])
+    lens = photo.get("lens_correction")
+    develop = bool(photo["global_settings"] or lens)
     lr = [dict(id="L1", action="apply_develop" if develop else "preserve",
                executor="lightroom_classic" if develop else "none", location="全图",
                observation=notes.splitlines()[0] if notes else "",
@@ -50,6 +62,9 @@ def _photo_steps(photo, strength, refs, samples):
                             if develop else "继承原片全局设置，无需写入滑块。"),
                stop_when="对照原片和同组照片，核对脸颈肤色、亮面渐变和暗部细节。",
                setting_changes=changes)]
+    if lens:
+        lr[0]["lens_correction"] = lens
+        lr[0]["instruction"] = optics.describe(lens) + lr[0]["instruction"]
     ps = []
     for item in photo.get("local_adjustments", []):
         keep = item.get("intent") == "preserve"
@@ -64,6 +79,9 @@ def _photo_steps(photo, strength, refs, samples):
             ps.append(dict(executor="adobe", alternative_to=local["id"], **item["adobe_action"],
                            **{**detail, "instruction": "确认仍需调整且未手工执行。选择主体并反选，检查发缘、皮肤和衣物，"
                               "仅对通过检查的背景蒙版试调。无法确认选区时转人工，禁止调整全图。"}))
+    for item in photo.get("lightroom_review", []):
+        lr.append(dict(id=f"L{len(lr)+1}", executor="manual", action="panel_review", location=item["panel"],
+                       observation=item["observation"], instruction=item["instruction"], stop_when=item["stop_when"]))
     ps = review_steps(photo.get("photoshop_review", []), strength, ps)
     guards = photo.get("studio_protect", [])
     if guards:
@@ -215,6 +233,8 @@ def markdown(steps: dict) -> str:
         if "frame_plan" in photo:
             mode = "审片通过后按比例另存" if framing.delivery_enabled(steps) else "仅供建议"
             lines.extend([f"**03　重新构图 · {mode}**", "", _text(photo["framing"]["reason"]), ""])
+            if note := framing.background_note(photo):
+                lines.extend([_text(note), ""])
             for ratio, variant in photo["frame_plan"]["variants"].items():
                 decision = variant["selected"]
                 status = "略过此比例" if variant["omitted"] else decision["name"]

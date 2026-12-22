@@ -55,6 +55,10 @@
         "style": { "$ref": "#/$defs/compositionStyle" }, "anchor": { "$ref": "#/$defs/anchor" },
         "lead": { "enum": ["left", "right", "up", "down", "none"] },
         "subjects": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/subject" } },
+        "background_protect": {
+          "description": "本片不可裁掉的特色背景。每项均须保留，整幅至少保留 90%。",
+          "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/landmark" }
+        },
         "edges": { "type": "array", "items": { "$ref": "#/$defs/landmark" } },
         "guide": {
           "type": "object", "additionalProperties": false, "required": ["axis", "start", "end"],
@@ -344,6 +348,20 @@
                     "target": { "type": "number" }
                   }
                 }
+              }
+            }
+          },
+          "lightroom_review": {
+            "description": "需要在虚拟副本中观察或手调的面板操作。不会写入显影 CSV。",
+            "type": "array",
+            "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["panel", "observation", "instruction", "stop_when"],
+              "properties": {
+                "panel": {"enum": ["基本", "色调曲线", "混色器", "颜色分级", "细节", "镜头校正", "变换", "镜头模糊", "效果", "校准"]},
+                "observation": { "$ref": "#/$defs/reviewText" },
+                "instruction": { "$ref": "#/$defs/reviewText" },
+                "stop_when": { "$ref": "#/$defs/reviewText" }
               }
             }
           },

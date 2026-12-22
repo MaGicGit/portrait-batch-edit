@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import frame_proofs, framing, portrait, skin
+from . import frame_proofs, framing, optics, portrait, skin
 from .adobe_steps import LABELS
 from .lightroom_export import request_copies
 from .plan import _digest, _publication_lock, load_json, verified_steps
@@ -77,6 +77,9 @@ def preflight(steps):
             "retouch_strength": steps.get("retouch_strength", "natural"),
             "lightroom_identity": _has_identity(steps),
             "photos": [{"source_path": p["source_path"], "uuid": p["uuid"], "preview": p["preview"],
+                        **({"lens_correction": p["lightroom"][0]["lens_correction"]}
+                           if "lens_correction" in p["lightroom"][0] else {}),
+                        "lightroom_review": [s for s in p["lightroom"] if s["action"] == "panel_review"],
                         "style_group": p["style_group"], "assessment": p["photoshop_assessment"],
                         "desktop": [s for s in p["photoshop"] if s["executor"] == "photoshop"],
                         "adobe": [s for s in p["photoshop"] if s["executor"] == "adobe"],
@@ -84,7 +87,7 @@ def preflight(steps):
                        for p in steps["photos"]]}
 
 
-def _read_manifest(folder, phase, steps, digest):
+def _read_manifest(folder, phase, steps, digest, *, sync=False):
     expected = {p["uuid"]: p for p in steps["photos"] if p["preview"] == (phase == "preview")}
     with (folder / "copy-manifest.csv").open(encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
@@ -98,6 +101,9 @@ def _read_manifest(folder, phase, steps, digest):
                 or not row["copy_stamp"] or path.parent != folder / "rendered" or path.resolve() != path
                 or not re.fullmatch(r"copy_\d{5,}\.png", path.name) or path in paths or not path.is_file()):
             raise ValueError("显影文件、版本或虚拟副本身份与本批次不符")
+        if (not sync and "lens_correction" in source["lightroom"][0] and
+                (row.get("lens_status") not in {"profile", "embedded", "review"} or not row.get("lens_detail"))):
+            raise ValueError(f'{row["source_path"]} · 缺少镜头校正回读，请检查插件版本')
         ids.add(row["copy_uuid"])
         paths.add(path)
     if expected:
@@ -376,6 +382,11 @@ def _comparison(run, steps, renders, queue, *, desktop=None, proofs=None):
                      f'<p>{escape(p["source_path"])}</p><div>')
         captions = [("输入预览", p["preview_path"]), ("Lightroom 显影", r["render_path"])]
         notes = []
+        if r.get("lens_detail") and "lens_correction" in p["lightroom"][0]:
+            lens = p["lightroom"][0]["lens_correction"]
+            notes.append(f'镜头校正 · {lens["lens"] or "镜头未记录"} · {r["lens_detail"]}')
+        notes.extend(f'{s["location"]} · 待手工复核，未应用 · {s["instruction"]}　{s["stop_when"]}'
+                     for s in p["lightroom"] if s["action"] == "panel_review")
         proof_path, proof_stamp = r["render_path"], r["sha256"]
         if "hand_reference" in p:
             captions.insert(1, ("手调代表照", p["hand_reference"]))
@@ -500,4 +511,5 @@ def execute(job, command, *, run=None, actions=(), key=None, confirmed=False, re
         proofs = {}
         report = _comparison(folder, steps, renders, queue, proofs=proofs)
         return {"run": folder.name, "report": report, "rendered": len(renders), "queue": queue,
+                "lens_review": optics.review(renders),
                 **({"framing_proofs": proofs} if proofs else {})}
