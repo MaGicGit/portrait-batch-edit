@@ -1,11 +1,17 @@
 ---
 name: portrait-batch-edit
-description: 从选片报告、CSV、JSON、XMP、Lightroom Classic 选区、文件夹或已有批次自动修图出片，也可只生成方案。支持参考图风格匹配、同步手调代表照、记住与管理个人审美偏好。默认自然轻修，显影后逐张查看全尺寸照片，按需调用本机 Photoshop 精修皮肤、眼神、唇齿、妆容、光影、发丝、衣物和背景，保留分层 PSD，不自然时逐层减弱或回退。检查构图与同组色调，支持原尺寸、社交和打印输出。经确认在虚拟副本打样，审片后批量显影，可单独授权 Adobe 试修。
+description: 从选片报告、CSV、JSON、XMP、Lightroom Classic 选区、文件夹或已有批次自动修图出片，也可只生成方案。支持分龄人像精修，家庭照和多人合照逐人选择修图策略。支持参考图风格匹配、同步手调代表照、记住与管理个人审美偏好。默认自然轻修，显影后逐张查看全尺寸照片，按需调用本机 Photoshop 精修皮肤、眼神、唇齿、妆容、光影、发丝、衣物和背景，保留分层 PSD，不自然时逐层减弱或回退。检查构图与同组色调，支持原尺寸、社交和打印输出。经确认在虚拟副本打样，审片后批量显影，可单独授权 Adobe 试修。
 ---
 
 # Lightroom Classic 人像批量修图
 
 使用当前对话的图像查看能力（例如 `view_image`）进行视觉判断。Python 负责清单、联系表、校验、报告和成片编码。Lua 插件负责 Lightroom 显影。视觉输入不可用时请用户附上预览图。本工作流无需 OpenAI API 或密钥。
+
+## 分龄修图与多人合照
+
+新写或修订人像方案、显影后复核和验收时，先读[分龄策略与合照示例](references/age-and-groups.md)。只生成方案、只用 Lightroom、匹配参考图或同步手调时也逐人判断。优先采用用户提供的年龄段和个人要求，结合可见的肤质、表情与受光选择处理重点。年龄不明时按可见问题保守处理，不猜具体岁数。
+
+合照先看全片，再逐人检查。给每人分配本张内的编号和方位，在 `notes` 首行之后每人写一行策略、依据与保留项，包括不动和待核实的人。把编号和方位带入各自局部建议及精修动作的 `location`。全局显影只处理整幅共同的问题。精修档位与分龄策略分别判断，同一张内可一人点修、一人只调光、另一人完全保留。
 
 ## 参考图、手调代表照与个人偏好
 
@@ -28,7 +34,7 @@ description: 从选片报告、CSV、JSON、XMP、Lightroom Classic 选区、文
 1. 默认在方案顶层写 `"retouch_strength": "natural"`（自然轻修），无需追问力度。仅按用户指定用 `refined`（精致人像）或 `commercial`（商业精修）。自然档禁用分频，其他档仅用于确有需要的近景。三档均保护个人特征。禁止自动瘦脸、放大眼睛、液化或改变身形。商业造型另需用户单独授权，列为人工项。
 2. 当前对话逐张看预览。按同光代表照协调曝光、白平衡、反差与肤色，检查留白、水平线、人物比例、裁切和交付尺寸。每张填 `photoshop_review` 作为候选，无需处理时用 `[]` 并写保留依据。细节不清可写 `check_original`。选择能体现同组处理重点的真实候选打样。只在明确获准创建代表照虚拟副本后执行 `auto preview --photoshop --confirmed`。
 3. **每个阶段显影后，先打开所有 `state=full_size` 条目的 `input` 全尺寸 PNG，含预判无需精修的照片。** 用 `view_image` 逐张查看，细节用 `auto photoshop --crop` 取 1:1 裁片，对照同光组实际代表照。逐人核实皮肤、妆容、环境反色、面部双曲线光影、眼白和虹膜、眉睫、唇齿、头发、衣物、背景、噪点与锐度。禁止用预览、评分、他片坐标或脚本代替。看不清时保留并标注原因，未能打开显影图时不得登记已看。
-4. 按每张的 `review_key` 写全尺寸复核 JSON。填构图、同组色调、观察依据及实际 `photoshop_review`，可增删候选、重新定位或全部取消。按需标出五官保护区、脸颈或手臂参照点。用 `auto photoshop --assess` 提交已看过的条目。仅执行明确选定的 `skin_retouch`、`portrait_detail`、`clone_patch` 和 `clone_region`。局部蒙版建议保持独立。保留显影图、分层 PSD 和所有尝试。
+4. 按每张的 `review_key` 写全尺寸复核 JSON。填构图、同组色调，在 `observation` 逐人核对编号、方位和最终取舍，重写实际 `photoshop_review`，可增删候选、重新定位或全部取消。按需标出五官保护区和同人同光的脸颈或手臂参照点。用 `auto photoshop --assess` 提交已看过的条目。仅执行明确选定的 `skin_retouch`、`portrait_detail`、`clone_patch` 和 `clone_region`。局部蒙版建议保持独立。保留显影图、分层 PSD 和所有尝试。
 5. 对每张 `inspect` 打开 `input`、`output`、`proof`，检查原尺寸和交付尺寸。出现塑料感、假白、偏色、光晕、模糊、接缝、重复纹理时，当前对话主动对相应图层执行 `--reduce`，复看新版，仍不自然则继续减弱至回退。误伤五官或个人特征时直接 `--rollback`。保留其他有效图层。只对已目视通过的最新 `check_key` 执行 `--accept`。整张均不宜采用时 `--reject`。无需让用户逐张决定。失败时保留现场并列明原因，不上传替代。
 6. 到 `awaiting_review` 后展示实际代表照、力度、对照页与待办。等用户看过并明确认可本版、确认批量后才执行 `auto finish --photoshop --reviewed`。对其余照片重复第 3～5 步。`ready_for_export` 时自动执行 `auto export`，默认原尺寸，按需用社交或打印规格。只有 `delivered` 才报告出片，列明全尺寸复核、已精修、减弱或回退、保留和待人工复核情况，提供成片、对照页和分层 PSD 位置。
 
@@ -36,7 +42,7 @@ description: 从选片报告、CSV、JSON、XMP、Lightroom Classic 选区、文
 
 若用户请求导出详细修图步骤、预检、按步骤试修、使用 Adobe 或续做，请先读项目根目录的 `docs/adobe-codex.md`。用户给出 `output/adobe-steps.json` 时向上两级找到批次目录。已有方案直接校验或预检，不重跑原片预览。只请求导出时运行 validate 后交付中文步骤单、JSON 和报告，到此为止。
 
-在新方案中显式标注保留项的 `intent: preserve`。要试调整个背景时在对应 local_adjustments 条目上写结构化 adobe_action。仅将适合整图处理的临时瑕疵标注为整图祛瑕候选。确认前只生成建议，不上传。不得在 check_original、精确仿制、指定单个瑕疵或仅限一人的建议上添加 adobe_action。本机精修是独立路线。工具使用范围、参数和例子见上述文档。
+在新方案中显式标注保留项的 `intent: preserve`。要试调整个背景时在对应 local_adjustments 条目上写结构化 adobe_action。仅将适合整图处理的临时瑕疵标注为整图祛瑕候选。多人合照逐人处理，不选整图祛瑕。确认前只生成建议，不上传。不得在 check_original、精确仿制、指定单个瑕疵或仅限一人的建议上添加 adobe_action。本机精修是独立路线。工具使用范围、参数和例子见上述文档。
 
 执行时按文档运行 adobe check、preview、queue 等命令和 `scripts/adobe-connector.js` 的分步调用。所有确认来自用户，先在 Lightroom 确认生成代表照并审片，再放行同版批量。仅在获准范围内将指定副本的显影导出图提供给 Adobe。每次实际看图后再继续。未完成或不可用的步骤如实列出，禁止把计划和本地模拟说成真实修图结果。
 
@@ -86,7 +92,7 @@ description: 从选片报告、CSV、JSON、XMP、Lightroom Classic 选区、文
 
 - 每组给出 `id`、`style_name`、`rationale`，说明选择该风格的画面依据。逐张使用清单中的完整 `source_path` 和 `preview_path`，覆盖全部照片。每组标记一张 `preview: true`。
 - `global_settings` 填 Lightroom 滑块的**最终绝对值**。从 `current_settings` 出发，例如当前曝光 +0.40 EV，想提亮 0.15 EV，应写 0.55。只写确实需要改动且原片支持的键。无须改动时可写 `{}`。渲染成片使用增量型白平衡滑块的最终读数，RAW 按清单记录的色温与色调读数判断。旧清单缺基线时，已有显影的照片宜重新导出。
-- `notes` 第一行写该片首要问题或保留理由。后续行可记录显影时需要复核的位置和原因。用 `confidence` 反映可见证据。
+- `notes` 第一行写该片首要问题或保留理由。后续按[逐人记录方法](references/age-and-groups.md)写分龄取舍和显影时要核实的细节。用 `confidence` 反映可见证据。
 - 逐张检查 `facial_skin`、`iris_pupil`、`hair`、`background`，需要时用 `subject` 定位眼窝或其他主体部位。把 `local_adjustments` 按对成片的影响排列。新建议用 `location` 定位人物及画面方位，`observation` 写可见迹象和参照，`instruction` 写操作顺序与需要避开的边界，`stop_when` 写回看原图时可判断的停手条件。状态为 `proposed_not_applied`。已有良好质感或区域不可见时，说明保留或跳过的理由，`settings` 用 `{}`。有可判断的数值时才填写相应的局部滑块。
 - 每张新方案填写 `photoshop_review`，已评估且无候选事项时填 `[]`。每项用 `location`、`observation`、`instruction`、`stop_when` 写清人物、位置、同光参照、操作和停手条件。全局曝光和白平衡交给 Lightroom。局部精修按上节逐张决定。同处不要重复写入 Lightroom 待操作清单。复杂重建仅写手工说明。只做 Lightroom 时保留局部人工建议。
 - 跨光线组分别决定风格，同组根据每张曝光、肤色与背景微调。省略不确定的全局参数，保留个体肤色、皮肤纹理和场景氛围。
@@ -94,6 +100,8 @@ description: 从选片报告、CSV、JSON、XMP、Lightroom Classic 选区、文
 ## 审阅与应用
 
 运行 `& $pythonBin -m portrait_edit.cli validate --manifest "$job\manifest.json" --plan "$job\ai-edit-plan.json" --out "$job\output"`。使用 `normalized-plan.json` 和 `report.html` 核对代表照、限幅和局部建议。输出可点击的报告路径、照片数、分组数及主要复核点。在「同组连拍对照」按时间比较输入预览，优先复核被标记的照片。逐张核对滑块的当前值、方案目标、最终值和变化量，关注因限幅而跳过的滑块。「Photoshop 精修候选」仅展示预览阶段建议，实际操作和回退见本次运行的 `photoshop.html`。
+
+同光组有跨年龄合照时，优先选能展示不同处理重点的清晰合照打样。审片时按人物编号简述实际调整、保留与待核实项。对照原片检查全局显影对每个人的影响，再核对局部处理是否误伤邻人或改变原有年龄感。
 
 手动流程在 Lightroom 的 `Apply Plan to Virtual Copies` 菜单先选择 `preview-plan.csv`，经用户确认创建每组代表照。用户检查实际虚拟副本并明确认可本版效果后，再选择同目录的 `apply-plan.csv` 并确认。只改 Photoshop、局部建议或备注时重新运行 validate，可沿用原 Lightroom 副本。代表照的精修操作或力度变化后必须重新试修、审片。若更改全局目标、原片显影基线、分组、代表照或手调了代表照，请更新方案并重新打样。取消或中断后使用同一份 CSV 续做。
 

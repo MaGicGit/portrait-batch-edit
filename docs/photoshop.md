@@ -6,6 +6,8 @@
 
 按[自动出片](automatic.md)准备联系表和预览。当前对话按[分部位精修与验收](../.agents/skills/portrait-batch-edit/references/portrait-retouch.md)和[皮肤精修判断](../.agents/skills/portrait-batch-edit/references/skin-retouch.md)逐张用 `view_image` 检查预览，在方案的 `photoshop_review` 记录候选。显影后逐张查看全尺寸 PNG，再写本张的最终操作清单。两次用相同的动作结构，只有第二次确认的本机动作会执行。相邻帧帮助辨认固定特征，禁止照抄点位。
 
+按[分龄策略与多人合照](../.agents/skills/portrait-batch-edit/references/age-and-groups.md)区分每个人的修图重点。合照在预览的 `notes` 和全尺寸复核的 `observation` 中都写明每个人的取舍。用 `location` 标明人物编号、方位和部位，例如「S3 后排右侧灰衣 · 画面右眼眉骨下方」。S3 是本张中的人物。减弱或回退时，按当前步骤的位置找到对应的图层名，如 `P1.light`。
+
 | 看图判断 | 写入方案 | 实际处理 |
 | --- | --- | --- |
 | 已自然，或只需全局曝光、白平衡调整 | `[]`，全局调整留在 Lightroom 项目 | 保留显影图，跳过 Photoshop |

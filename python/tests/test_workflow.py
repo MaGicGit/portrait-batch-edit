@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from PIL import ExifTags, Image
 
+from portrait_edit import full_size, layers
 from portrait_edit.contact_sheets import make_contact_sheets
 from portrait_edit.plan import validate_and_export
 from portrait_edit.report import write_report
@@ -341,6 +342,43 @@ class WorkflowTests(unittest.TestCase):
             item["photoshop_review"] = reviews
             with self.assertRaises(ValueError):
                 self.export()
+
+    def test_family_portrait_keeps_people_separate_when_candidates_change(self):
+        photo = self.data["photos"][0]
+        before = self.export()["apply_csv"].read_bytes()
+        child, adult, elder = "S1 前排左侧黄衣", "S2 后排中间蓝衣", "S3 后排右侧灰衣"
+        photo["notes"] = f"保留窗边光比。\n{child} 保留雀斑。\n{adult} 仅修反绿。\n{elder} 保留眼尾纹。"
+        photo["local_adjustments"] = [dict(
+            target="facial_skin", status="proposed_not_applied", location=child, intent="preserve",
+            observation="雀斑在相邻帧位置一致", instruction="保留自然雀斑", settings={}, stop_when="雀斑清晰")]
+        color = dict(decision="retouch", location=adult + " 面颊", observation="绿帘反色",
+                     instruction="只调局部偏绿", stop_when="与同侧脸颈协调",
+                     photoshop_action=dict(action="skin_retouch", area="cheek", adjustments=dict(tint=1),
+                                           polygon=[[.44, .36], [.49, .36], [.49, .41], [.44, .41]]))
+        light = dict(decision="retouch", location=elder + " 右眼眉骨下方", observation="阴影遮住眼睑",
+                     instruction="轻提暗处", stop_when="眼睑分界可辨，保留眼尾纹",
+                     photoshop_action=dict(action="portrait_detail", area="face", adjustments=dict(light=1),
+                                           polygon=[[.72, .31], [.76, .31], [.76, .33], [.72, .33]]))
+        photo["photoshop_review"] = [color, light]
+        files = self.export()
+        self.assertEqual(files["apply_csv"].read_bytes(), before)
+        plan = json.loads(files["adobe_steps"].read_bytes())["photos"][0]
+        self.assertEqual(plan["lightroom"][1]["executor"], "none")
+        candidates = plan["photoshop"]
+        self.assertEqual([step["location"] for step in candidates], [color["location"], light["location"]])
+        self.assertEqual(layers.initial(candidates), {"P1.color": 100, "P2.light": 100})
+        remaining, = layers.enabled(candidates, {"P1.color": 0, "P2.light": 100})
+        self.assertEqual((remaining["id"], remaining["location"]), ("P2", light["location"]))
+        for name in ("report", "adobe_markdown"):
+            text = files[name].read_text("utf-8")
+            for person in (child, adult, elder):
+                self.assertIn(person, text)
+
+        review = dict(review_key="a" * 64, composition="三人完整", tone="窗边侧光",
+                      observation="S1 保留，S2 反色已消失，S3 仍有遮挡影", photoshop_review=[light])
+        steps = full_size._compile(review, "natural")
+        self.assertEqual(layers.initial(steps), {"P1.light": 100})
+        self.assertEqual(steps[0]["location"], light["location"])
 
     def test_skin_is_local_and_strength_is_in_review_but_not_develop(self):
         files = self.export()
