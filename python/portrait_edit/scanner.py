@@ -24,8 +24,12 @@ def _image_info(path: Path) -> dict[str, Any]:
             info["format"] = (im.format or path.suffix.lstrip(".")).lower()
             exif = im.getexif()
             if exif:
+                if exif.get(0x0110):
+                    info["camera_model"] = str(exif[0x0110]).strip()
                 # Cameras normally store DateTimeOriginal and its fractions in the Exif sub-IFD.
                 capture = exif.get_ifd(ExifTags.IFD.Exif)
+                if lens := capture.get(0xA434) or exif.get(0xA434):
+                    info["lens"] = str(lens).strip()
                 dt = capture.get(0x9003) or exif.get(0x9003)
                 if dt:
                     stamp = str(dt).strip()
@@ -163,6 +167,9 @@ def read_lightroom_manifest(src: Path, expected_selection: str | None = None) ->
         })
         if "selection" in manifest:
             items[-1]["culling"] = row["culling"]
+        for name in ("camera_model", "lens"):
+            if row.get(name):
+                items[-1][name] = row[name]
         if "develop_stamp" in row:
             items[-1]["current_settings"] = {
                 key[5:]: float(value) for key, value in row.items()

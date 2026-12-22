@@ -4,6 +4,28 @@
 
 中文审阅报告先写每张人像最值得处理或保留的细节，再按优先级列出位置、依据、操作和停手条件。例如，同样是额头发亮，孤立油斑可以局部收亮，沿颧骨自然渐退的高光应当保留。判断方法、案例与两本原书的页码见[人像修图手册](.agents/skills/portrait-batch-edit/references/editing-policy.md)。
 
+## 人像工作台
+
+可以直接在对话里提出以下要求。
+
+> $portrait-batch-edit 给这批家庭照做同光分组，找出常规和高风险代表照，估计耗时和磁盘空间。自然通透、日系清新和电影质感各做一版方案，先不创建副本。
+
+> 按灰卡统一两台机身的颜色，保护衣服原色。检查脸部光影和背景杂物。把人物对应关系列出来让我核对。
+
+> 给已完成的这批照片做整套巡检，再生成带水印的客户看样页。只生成本地文件。
+
+> 按这份反馈里的框选位置返修，其他照片保持原方案。给我看新版和旧版的区别。
+
+工作台支持输入、显影、已验收精修和成片的滑动对照。可缩放、按画幅或复核项筛选、圈选和导出反馈。批次索引显示每轮进度、版本和资源估算。另有按场景汇总审美偏好及六种规格的整套交付。
+
+从一个已校验的批次开始，运行下面两条命令就能得到批次索引和单批审片页。打开返回的 `page`。完整操作见[工作台使用手册](docs/studio.md)和[设计说明](docs/studio-design.md)。
+
+```powershell
+$job = "$HOME\PortraitBatchEdit\jobs\session-001"
+& .\.venv\Scripts\python.exe -X utf8 -m portrait_edit.cli studio index --root "$HOME\PortraitBatchEdit\jobs"
+& .\.venv\Scripts\python.exe -X utf8 -m portrait_edit.cli studio board --job $job
+```
+
 ## 运行环境
 
 - Windows 与 PowerShell，Python 3.10 或更高版本。

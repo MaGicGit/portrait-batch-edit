@@ -86,13 +86,13 @@ def _output_size(original_size, limit):
     return [max(1, round(v*scale)) for v in original_size]
 
 
-def _encode(row, target, settings, frame=None):
+def _encode(row, target, settings, frame=None, *, watermark=None):
     fmt, quality = settings["format"], settings["quality"]
     profile, limit = settings["profile"], settings["long_edge"]
     original_size = frame["size"] if frame else row["size"]
     size = _output_size(original_size, limit)
     identity = not frame or (frame["angle"] == 0 and row["size"] == original_size)
-    copy = identity and fmt == "png" and profile == "original" and size == original_size
+    copy = not watermark and identity and fmt == "png" and profile == "original" and size == original_size
     source = Path(row["render_path"])
     with source.open("rb") as stream, target.open("xb") as out:
         if copy:
@@ -112,6 +112,9 @@ def _encode(row, target, settings, frame=None):
                         sharpened.putalpha(output.getchannel("A"))
                     sharpened.info.update(output.info)
                     output = sharpened
+                if watermark:
+                    from .studio.packages import mark
+                    output = mark(output, watermark)
                 _transcode(output, out, fmt, quality, profile)
     with Image.open(target) as check:
         if check.format != fmt.upper() or list(check.size) != size:
@@ -123,22 +126,34 @@ def _encode(row, target, settings, frame=None):
     return checksum, size
 
 
-def _outputs(steps, sources, settings):
+def _outputs(steps, sources, settings, *, ratio=None):
     for i, photo in enumerate(steps["photos"], 1):
         row = sources[photo["uuid"]]
         if not framing.delivery_enabled(steps):
+            if ratio not in (None, "full"):
+                raise ValueError(f"{ratio} 需要先打样并认可交付画幅")
             yield i, photo, row, None
             continue
-        for ratio, _ in framing.selected_frames(photo):
-            frame = frame_geometry.resolve(photo, ratio, row["size"])
+        frames = dict(framing.selected_frames(photo))
+        if ratio is not None and ratio not in frames:
+            raise ValueError(f'{photo["source_path"]} · {ratio} 不在已审交付画幅中')
+        for name in ([ratio] if ratio else frames):
+            frame = frame_geometry.resolve(photo, name, row["size"])
             size = _output_size(frame["size"], settings["long_edge"])
             issues = frame_geometry.quality(size, photo["frame_plan"]["limits"])
             if issues:
-                raise ValueError(f'{photo["source_path"]} · {ratio} · 输出缩放后' + "、".join(issues))
+                raise ValueError(f'{photo["source_path"]} · {name} · 输出缩放后' + "、".join(issues))
             yield i, photo, row, frame
 
 
-def export_final(job: Path, run: str, settings: dict, *, include_adobe=False, lightroom_only=False):
+def _filename(index, row, frame, fmt):
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(row["source_path"]).stem)[:64]
+    suffix = "_" + frame["ratio"].replace(":", "x") if frame else ""
+    return f"{index:05d}_{stem}{suffix}.{EXTENSIONS[fmt]}"
+
+
+def export_final(job: Path, run: str, settings: dict, *, include_adobe=False, lightroom_only=False,
+                 ratio=None, watermark=None):
     """Publish only after every image, including each representative, has passed verification."""
     job = Path(job).expanduser().resolve()
     fmt, quality = settings["format"], settings["quality"]
@@ -152,16 +167,15 @@ def export_final(job: Path, run: str, settings: dict, *, include_adobe=False, li
             if _hash_file(Path(row["render_path"])) != row["sha256"]:
                 raise ValueError(f'显影图或 Adobe 结果已更改 {row["source_path"]}')
 
-        outputs = list(_outputs(steps, sources, settings))
+        outputs = list(_outputs(steps, sources, settings, ratio=ratio))
         folder = _allocate(parent, "export")
         partial = folder / "photos.partial"
         partial.mkdir()
         photos = []
         for i, photo, row, frame in outputs:
-            stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(row["source_path"]).stem)[:64]
-            suffix = "_" + frame["ratio"].replace(":", "x") if frame else ""
-            filename = f"{i:05d}_{stem}{suffix}.{EXTENSIONS[fmt]}"
-            checksum, size = _encode(row, partial / filename, settings, frame)
+            filename = _filename(i, row, frame, fmt)
+            checksum, size = (_encode(row, partial / filename, settings, frame, watermark=watermark)
+                              if watermark else _encode(row, partial / filename, settings, frame))
             photos.append({**{k: row[k] for k in ("source_path", "catalog_id", "uuid", "copy_uuid",
                                                    "copy_stamp", "actions")},
                            "size": size, "input_size": row["size"],
@@ -184,6 +198,10 @@ def export_final(job: Path, run: str, settings: dict, *, include_adobe=False, li
         summary["skin_count"] = sum("skin_retouch" in p["actions"] for p in sources.values())
         summary["full_size_count"] = sum("assessment" in p["photoshop"] for p in sources.values())
         summary["revised_count"] = sum(bool(p["photoshop"].get("history")) for p in sources.values())
+    if ratio:
+        summary["ratio"] = ratio
+    if watermark:
+        summary["watermark"] = watermark
     pending = folder / "delivery.json.partial"
     with pending.open("x", encoding="utf-8", newline="\n") as stream:
         json.dump({**summary, "photos": photos}, stream, ensure_ascii=False, sort_keys=True, indent=2)

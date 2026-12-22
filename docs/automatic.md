@@ -1,5 +1,7 @@
 # 从选片报告自动出片
 
+需要多风格打样、整套质检、批注返修或客户交付时，见[人像工作台](studio.md)。实际导出步骤 `auto finish` 或 `auto export` 可加 `--audit`，返回 `inspection.page`、`inspection.mapping` 和复核张数。若返回 `inspection_error`，成片已交付，解决错误后用 `studio audit` 重建巡检页。
+
 在 Lightroom Classic 中打开收录原片的目录，在 Codex 中说出报告位置、范围和交付要求。
 
 > $portrait-batch-edit 从 D:\摄影\外景.选片 的最新报告自动出片，只修四星及以上，JPEG 质量 95，输出到 D:\交付\外景。确认每组创建一张代表照虚拟副本。

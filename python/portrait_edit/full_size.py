@@ -34,6 +34,10 @@ def bind(task, folder, data, row, strength):
         return
     if review["review_key"] != key:
         raise ValueError("全尺寸复核与照片不匹配")
+    if task.get("studio_protect"):
+        guards = list(task["studio_protect"])
+        guards.extend(p for p in review.get("protect", []) if p not in guards)
+        review = dict(review, protect=guards)
     compiled = _compile(review, strength)
     task.update(assessment=review, key=digest([key, review]),
                 steps=[s for s in compiled if s["executor"] == "photoshop"],

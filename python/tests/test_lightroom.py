@@ -413,6 +413,120 @@ class LightroomWorkflow(unittest.TestCase):
             automatic.export(self.job, preview["run"])
         self.assertIn("代表照", self.apply("apply"))
 
+    def test_studio_lua_delivery_inspection_client_scope_and_integrity(self):
+        from portrait_edit.studio import desk, feedback, library, packages
+        from portrait_edit.formats import digest
+        self.framing_plan()
+        self.plan["framing"]["ratios"] = ["full", "4:5", "1:1"]
+        self.compile_plan()
+        preview = self.with_plugin(automatic.preview, self.job, confirmed=True)
+        run = preview["run"]
+        self.assertEqual(desk.board(self.job, run=run)["count"], 2)
+        with self.assertRaisesRegex(ValueError, "审阅"):
+            packages.pack(self.job,run)
+        output = self.with_plugin(automatic.finish, self.job, run, reviewed=True)
+        self.assertEqual(library.describe(self.job,run=run)["done"],3)
+        result = packages.pack(self.job,run,watermark="P")
+        self.assertEqual(result["file_count"],18)
+        for preset, values in result["sets"].items():
+            path = Path(result["directory"]) / values["manifest"]
+            rows = load_json(path)["photos"]
+            self.assertEqual(len(rows),3)
+            self.assertTrue(all(p["framing"]["ratio"] == values["ratio"] for p in rows))
+            if preset == "proof":
+                self.assertEqual(load_json(path)["watermark"], "P")
+            if preset == "print":
+                self.assertEqual(desk.board(self.job,delivery=path)["count"],3)
+        result = desk.board(self.job, delivery=output["manifest"])
+        self.assertEqual(len(load_json(result["inspection"])["findings"]),9)
+        gallery = desk.board(self.job, delivery=output["manifest"], client=True)
+        page = Path(gallery["page"]).read_text("utf-8")
+        for leak in (str(self.job), "file://", "同名", "id-1", "测试用户", "catalog_id"):
+            self.assertNotIn(leak, page)
+        self.assertEqual(len(list(Path(gallery["share"]).rglob("*"))),11)
+        with Image.open(Path(gallery["share"]) / "images/001.jpg") as proof:
+            self.assertFalse(proof.getexif())
+        mapping = load_json(gallery["mapping"])
+        token = next(k for k, row in mapping["photos"].items() if row["uuid"]=="id-2" and row["ratio"]=="1:1")
+        data = dict(schema_version="studio-feedback/1", board=digest(mapping), mix={},
+                    photos=[dict(id=token, favorite=True, notes=[dict(box=[.2,.3,.4,.5],text="再暗一点")])])
+        edits = self.job / "edits.json"
+        edits.write_text(json.dumps(data),"utf-8")
+        out = feedback.feedback(self.job, edits, mapping=gallery["mapping"])
+        self.assertEqual(out["favorites"][0]["source_path"], self.g.sourcePath(2))
+        self.assertAlmostEqual(out["requests"][0]["polygon"][2][1]-out["requests"][0]["polygon"][0][1], .1)
+        self.assertEqual(self.counts(), [1,1,1])
+        index = library.index(self.job)
+        self.assertEqual(index["count"],2)
+        overview = Path(index["page"]).read_text("utf-8")
+        self.assertIn("客户看样", overview)
+        self.assertIn("成片巡检", overview)
+        changed = load_json(output["manifest"])
+        changed["photos"][0]["file_name"] = "../unrelated.jpg"
+        Path(output["manifest"]).write_text(json.dumps(changed), "utf-8")
+        with self.assertRaisesRegex(ValueError, "不匹配"):
+            desk.board(self.job, delivery=output["manifest"], client=True)
+
+    def test_studio_partial_delivery_and_unknown_metadata_do_not_grant_approval(self):
+        from portrait_edit.studio import packages
+        self.lua.execute("""
+          local p = import("LrApplication").activeCatalog():findPhotoByUuid("id-1")
+          local old = p.getRawMetadata
+          function p:getRawMetadata(k)
+              if k == "lens" then error("unsupported") end
+              if k == "cameraModel" then return "机身, A" end
+              return old(self, k)
+          end
+        """)
+        path = self.request_export()
+        rows = load_json(scan_lightroom_manifest(path,path.parent))["photos"]
+        self.assertEqual(rows[0]["camera_model"], "机身, A")
+        self.assertNotIn("lens",rows[0])
+        first = self.with_plugin(automatic.preview,self.job,confirmed=True)
+        with patch("portrait_edit.studio.desk.board",side_effect=ValueError("模拟巡检错误")):
+            final = self.with_plugin(automatic.finish,self.job,first["run"],reviewed=True,audit=True)
+        self.assertEqual(final["status"], "delivered")
+        self.assertIn("巡检错误",final["inspection_error"])
+        self.assertTrue(Path(final["directory"]).is_dir())
+        with self.assertRaisesRegex(ValueError, "打样"):
+            packages.pack(self.job,first["run"],preset=["hd","avatar"])
+        self.assertFalse(list((self.job/"final").glob("package-*")))
+        with self.assertRaisesRegex(ValueError, "水印"):
+            packages.pack(self.job,first["run"],preset=["proof"],watermark="")
+        self.assertEqual(packages.pack(self.job,first["run"],preset=["hd"])["file_count"],3)
+
+    def test_studio_lua_variants_mix_and_learning_confirmation(self):
+        from portrait_edit.studio import desk, feedback, learning, versions
+        from portrait_edit.formats import digest
+        options = self.with_plugin(versions.variants, self.job, confirmed=True)["versions"]
+        self.assertEqual(self.counts(), [3,0,3])
+        comparisons = [(o["job"], o["preview"]["run"]) for o in options]
+        board = desk.board(self.job,compare=comparisons)
+        mapping = load_json(board["mapping"])
+        self.assertEqual(set(mapping["mix"]["A"]),{"natural","airy","cinema"})
+        changes = dict(schema_version="studio-feedback/1", board=digest(mapping), photos=[],
+                       mix={"A":{"natural":1,"airy":1}})
+        edits = self.job / "mix.json"
+        edits.write_text(json.dumps(changes),"utf-8")
+        result = feedback.feedback(self.job,edits)
+        updated = versions.Project(result["job"])
+        self.assertAlmostEqual(updated.normal["photos"][0]["global_settings"]["Exposure2012"], .12)
+        self.assertEqual(self.counts(), [3,0,3])
+        version, run = comparisons[0]
+        sample = [(version,run,"A"),(version,run,"B")]
+        with self.assertRaisesRegex(ValueError, "审阅"):
+            learning.learn(example=sample, scene="family")
+        self.with_plugin(automatic.finish, version, run, reviewed=True)
+        with patch.object(Path, "home", return_value=Path(self.g.requestHome)):
+            suggestion = learning.learn(example=sample, scene="family")
+            self.assertAlmostEqual(suggestion["deltas"]["Exposure2012"], .08)
+            self.assertFalse(memory.profiles()["profiles"])
+            with self.assertRaisesRegex(ValueError, "不同原片"):
+                learning.learn(example=sample*2, scene="family")
+            saved = learning.learn(example=sample, scene="family", profile="家庭", confirmed=True)
+            self.assertEqual(saved["status"], "saved")
+            self.assertAlmostEqual(memory.profile_summary("家庭")["deltas"]["Exposure2012"], .08)
+
     def test_framing_blocks_risks_and_changed_proofs_before_batch(self):
         self.framing_plan()
         self.plan["photos"][1]["framing"]["overrides"] = {"original":dict(center=[.5,.5],scale=.45,angle=0)}
@@ -677,7 +791,9 @@ class LightroomWorkflow(unittest.TestCase):
             self.assertFalse((self.job / "final").exists())
             result = self.auto_cli("photoshop", *args, "--reject", second["check_key"])
             self.assertEqual(result["status"], "ready_for_export")
-            final = self.auto_cli("export", *args, "--format", "png")
+            final = self.auto_cli("export", *args, "--format", "png", "--audit")
+            self.assertEqual(final["inspection"]["count"], 3)
+            self.assertIn("精修", Path(final["inspection"]["page"]).read_text("utf-8"))
             self.assertEqual((final["photoshop_count"], final["adobe_count"]), (1, 0))
             photos = json.loads(Path(final["manifest"]).read_bytes())["photos"]
             self.assertEqual([p["photoshop"]["state"] for p in photos], ["accepted", "rejected", "keep"])

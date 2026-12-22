@@ -14,6 +14,7 @@ from .plan import validate_and_export
 from .ratings import inspect_ratings, select_ratings
 from .report import write_report
 from .scanner import scan_folder, scan_lightroom_manifest
+from .studio.cli import commands as studio_commands
 
 
 def _rating_options(parser):
@@ -112,6 +113,7 @@ def _auto_commands(sub):
         stage.set_defaults(handler=handler)
         stage.add_argument("--job", required=True)
         stage.add_argument("--run", required=True, help="已审的执行编号，如 run-001")
+        stage.add_argument("--audit", action="store_true", help="交付后另建实际成片巡检与圈选反馈页")
         _output_options(stage)
         if name == "finish":
             stage.add_argument("--reviewed", action="store_true", help="用户已看过并明确认可本版代表照，确认批量")
@@ -132,6 +134,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     _auto_commands(sub)
     _style_commands(sub)
+    studio_commands(sub)
     frame = sub.add_parser("frame", help="导入构图审阅报告导出的手调框")
     edits = frame.add_subparsers(required=True).add_parser("import", help="另建待审批次，不继承旧版认可")
     edits.set_defaults(handler=frame_edits.import_edits)
@@ -187,12 +190,12 @@ def main() -> None:
     adobe.add_argument("--reason", choices=adobe_run.REASONS)
 
     args = parser.parse_args()
-    if args.command in ("auto", "style", "frame"):
+    if args.command in ("auto", "style", "frame", "studio"):
         try:
             options = {k: v for k, v in vars(args).items() if k not in ("command", "handler")}
             data = args.handler(**options)
         except (OSError, ValueError, RuntimeError, KeyError, TypeError, csv.Error) as exc:
-            label = {"auto": "自动出片", "style": "风格处理", "frame": "构图导入"}[args.command]
+            label = {"auto": "自动出片", "style": "风格处理", "frame": "构图导入", "studio": "人像工作台"}[args.command]
             parser.exit(1, f"{label}未完成\n{exc}\n")
         print(json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False))
     elif args.command == "adobe":

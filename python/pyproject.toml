@@ -16,7 +16,8 @@ test = ["lupa>=2.0"]
 portrait-edit = "portrait_edit.cli:main"
 
 [tool.setuptools]
-packages = ["portrait_edit"]
+packages = ["portrait_edit", "portrait_edit.studio"]
 
 [tool.setuptools.package-data]
 portrait_edit = ["*.json", "report.css", "framing.js", "retouch.jsx", "photoshop.ps1"]
+"portrait_edit.studio" = ["*.js", "*.css", "*.html"]

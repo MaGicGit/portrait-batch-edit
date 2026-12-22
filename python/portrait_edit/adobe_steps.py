@@ -65,6 +65,12 @@ def _photo_steps(photo, strength, refs, samples):
                            **{**detail, "instruction": "确认仍需调整且未手工执行。选择主体并反选，检查发缘、皮肤和衣物，"
                               "仅对通过检查的背景蒙版试调。无法确认选区时转人工，禁止调整全图。"}))
     ps = review_steps(photo.get("photoshop_review", []), strength, ps)
+    guards = photo.get("studio_protect", [])
+    if guards:
+        for outline in guards:
+            skin._outline(outline)
+        if any(s["executor"] == "adobe" for s in ps):
+            raise ValueError("本片已设人物保护区，不能使用整图或背景云端动作")
     status = "missing" if "photoshop_review" not in photo else "reviewed" if photo["photoshop_review"] else "empty"
     match = photo.get("style_match")
     comparison = {"reason": match["reason"], "references": {
@@ -73,6 +79,7 @@ def _photo_steps(photo, strength, refs, samples):
         comparison["references"][ref] = refs[ref]["preview_path"]
     sample = samples.get(photo["style_group"]) if photo["preview"] else None
     return {**{k: photo[k] for k in IDENTITY}, "notes": notes, "photoshop_assessment": status,
+            **({"studio_protect": guards} if guards else {}),
             **({k: photo[k] for k in ("framing", "frame_plan")} if "frame_plan" in photo else {}),
             **({"style_comparison": comparison} if comparison else {}),
             **({"hand_reference": sample["render_path"]} if sample and (

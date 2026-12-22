@@ -318,6 +318,14 @@ def _photo_detail(index: int, photo: dict, group_anchor: str, steps) -> str:
     review = f'<ol>{proposals}</ol>' if proposals else '<p>无局部调整建议</p>'
     manual = '<span>待人工复核</span>' if proposals else ""
     source = photo["source_path"]
+    swatches = ""
+    samples = photo.get("studio_direction", {}).get("rgb", {})
+    for name, label in (("skin", "肤色"), ("outfit", "服装"), ("jewelry", "饰品"), ("background", "背景"),
+                        ("neutral", "灰卡"), ("distraction", "干扰色")):
+        rgb = samples.get(name)
+        if isinstance(rgb, list) and len(rgb) == 3 and all(type(v) is int and 0 <= v <= 255 for v in rgb):
+            value = "#%02X%02X%02X" % tuple(rgb)
+            swatches += f'<span style="color:{value}">■</span> {label} {value}　'
     return f"""<article id="photo-{index}">
 <figure class="proof">{_thumbnail(photo, caption=True)}</figure>
 <div>
@@ -329,6 +337,7 @@ def _photo_detail(index: int, photo: dict, group_anchor: str, steps) -> str:
 <small class="path">{_escape(source)}</small>
 {_culling_label(photo)}
 {_photo_notes(photo.get("notes", ""))}
+{swatches}
 {frame_report.detail(photo, index)}
 {_style_detail(photo)}
 <h4>全局显影目标值</h4>

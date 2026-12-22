@@ -100,7 +100,19 @@ def preview(job, *, confirmed=False, photoshop=False):
             **({"framing_proofs": run["framing_proofs"]} if "framing_proofs" in run else {})}
 
 
-def finish(job, run, *, reviewed=False, photoshop=False, **options):
+def _inspection(job, result, enabled):
+    if not enabled:
+        return result
+    from .studio.desk import board
+    try:
+        result["inspection"] = board(job, delivery=result["manifest"])
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+        # The delivery has already been verified and published. Never repeat it on an audit error.
+        result["inspection_error"] = str(exc)
+    return result
+
+
+def finish(job, run, *, reviewed=False, photoshop=False, audit=False, **options):
     if not reviewed:
         raise ValueError("请先查看本次代表照，明确认可本版效果并确认批量出片")
     job = Path(job).expanduser().resolve()
@@ -112,10 +124,11 @@ def finish(job, run, *, reviewed=False, photoshop=False, **options):
         if state["status"] != "ready_for_export":
             return {**state, "output": settings}
         batch["report"] = state["comparison"]
-    return {**export_final(job, run, settings), "comparison": batch["report"]}
+    return _inspection(job, {**export_final(job, run, settings), "comparison": batch["report"]}, audit)
 
 
-def export(job, run, *, include_adobe=False, lightroom_only=False, **options):
+def export(job, run, *, include_adobe=False, lightroom_only=False, audit=False, **options):
     job = Path(job).expanduser().resolve()
-    return export_final(job, run, _settings(job, **options), include_adobe=include_adobe,
-                        lightroom_only=lightroom_only)
+    result = export_final(job, run, _settings(job, **options), include_adobe=include_adobe,
+                          lightroom_only=lightroom_only)
+    return _inspection(job, result, audit)

@@ -3,7 +3,7 @@ return {
     LrSdkMinimumVersion = 11.0,
     LrToolkitIdentifier = "com.example.portraitbatchedit",
     LrPluginName = "Portrait Batch Edit",
-    VERSION = { major = 0, minor = 6, revision = 0 },
+    VERSION = { major = 0, minor = 7, revision = 0 },
     URLHandler = "ExportRequest.lua",
     LrLibraryMenuItems = {
         {

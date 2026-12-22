@@ -46,11 +46,17 @@ def _tasks(steps, rows, folder, data):
         manual = [s["id"] for s in photo["photoshop"] if s["executor"] != "photoshop"]
         identity = [steps["develop_revision"], row["catalog_id"], uuid, row["source_path"], row["copy_uuid"],
                     row["copy_stamp"], row["sha256"], row["size"], photo["photoshop"]]
+        if photo.get("studio_protect"):
+            if data["schema_version"] != "photoshop/2":
+                raise ValueError("请重新启用全尺寸复核，确保逐人保护区生效")
+            identity.append(photo["studio_protect"])
         tasks[uuid] = dict(uuid=uuid, source_path=row["source_path"], preview=photo["preview"],
                            style_group=photo["style_group"],
                            input=row["render_path"], preview_path=photo["preview_path"],
                            steps=actions, remaining=manual, key=digest(identity))
         if data["schema_version"] == "photoshop/2":
+            if photo.get("studio_protect"):
+                tasks[uuid]["studio_protect"] = photo["studio_protect"]
             full_size.bind(tasks[uuid], folder, data, row, steps.get("retouch_strength", "natural"))
     return tasks
 
