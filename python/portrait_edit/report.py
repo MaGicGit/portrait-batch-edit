@@ -6,7 +6,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import portrait, skin
+from . import frame_report, portrait, skin
 from .adobe_steps import ASSESSMENT, LABELS, SLIDERS, build_steps
 
 _ICONS = {
@@ -126,7 +126,7 @@ def _sync_summary(plan):
     samples = plan.get("sync_input", {}).get("samples", {})
     parts = []
     for group, sample in samples.items():
-        if not sample["changes"]:
+        if not sample["changes"] and not plan["sync_input"].get("framing"):
             continue
         parts.append(f'<h4>{_escape(group)} · {_escape(sample["source_path"])}</h4><div class="style-images">')
         for key, label in (("before_path", "原版打样"), ("render_path", "手调后的代表照")):
@@ -136,8 +136,10 @@ def _sync_summary(plan):
         parts.append("</div>")
     if not parts:
         return ""
+    message = ("根据手调样片重新定位各片人物，需重新打样检查。" if plan["sync_input"].get("framing")
+               else "下方展示原副本的手调效果。新方案仅同步支持的全局滑块，需重新打样检查。")
     return ('<section class="wrap style-board"><h2>手调前后对照</h2>'
-            '<p>下方展示原副本的手调效果。新方案仅同步支持的全局滑块，需重新打样检查。</p>'
+            f'<p>{message}</p>'
             + "".join(parts) + "</section>")
 
 
@@ -327,6 +329,7 @@ def _photo_detail(index: int, photo: dict, group_anchor: str, steps) -> str:
 <small class="path">{_escape(source)}</small>
 {_culling_label(photo)}
 {_photo_notes(photo.get("notes", ""))}
+{frame_report.detail(photo, index)}
 {_style_detail(photo)}
 <h4>全局显影目标值</h4>
 {_settings_table(photo)}
@@ -368,6 +371,8 @@ def _group_section(number: int, group: dict, members: list, steps) -> str:
 def _header(plan: dict, groups: dict, has_retouch: bool, downloads: str) -> str:
     photos = plan["photos"]
     links = []
+    if "framing_revision" in plan:
+        links.append(f'<a href="#framing">{_icon("expand")}构图对照 <b>{len(photos)} 张</b></a>')
     if has_retouch:
         count = sum(bool(photo.get("photoshop_review")) for photo in photos)
         links.append(f'<a href="#retouch">{_icon("brush")}Photoshop 候选 <b>{count} 张</b></a>')
@@ -438,6 +443,7 @@ def write_report(plan_path: str | Path, output_path: str | Path, *, published_di
 <body>
 {_header(plan, groups, bool(retouch), downloads)}
 <main>
+{frame_report.editor(plan)}
 {_style_summary(plan)}
 {_sync_summary(plan)}
 {sections}

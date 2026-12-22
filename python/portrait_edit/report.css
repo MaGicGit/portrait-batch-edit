@@ -199,6 +199,58 @@ footer { display: flex; flex-wrap: wrap; align-items: center; gap: .7rem 1.35rem
 footer p { flex-basis: 100%; max-width: none; }
 footer a { margin-left: auto; }
 
+/* Paired crop views share a neutral mat. Controls sit outside the image area. */
+.compose { padding: 1.2rem 0 2rem; border-top: 1px solid var(--line); font-size:.92rem; }
+.composer-top, .fc-tools, .fc-controls, .compose label:not([hidden]) {
+  display:flex; align-items:center; flex-wrap:wrap; gap:.55rem;
+}
+.composer-top { gap:1rem; color:var(--secondary); }
+.composer-top h2 { color:var(--ink); }
+.compose button, .compose select {
+  font:inherit; line-height:1.4; color:var(--ink); border:1px solid #bdc5d4; background:white;
+  padding:.42rem .78rem; border-radius:.32rem; min-height:2.25rem; max-width:100%; cursor:pointer;
+}
+.compose input { accent-color:var(--iris); margin:0; }
+.compose button:hover:not(:disabled), .compose button[aria-pressed="true"] {
+  background:#efedff; color:#353096; border-color:var(--iris);
+}
+.compose button[aria-pressed="true"] { box-shadow:inset 0 0 0 1px var(--iris); }
+.compose button:disabled { color:var(--secondary); background:var(--mount); cursor:default; }
+#fc-save { margin-left:auto; font-weight:600; }
+#fc-save:enabled { background:var(--iris); color:white; border-color:var(--iris); }
+.fc-tools,.fc-controls { margin:.8rem 0; gap:.6rem 1.1rem; }
+#fc-prev,#fc-next { font-size:1.35rem; line-height:1; padding:.15rem .72rem; }
+#fc-photo { max-width:min(25rem, 100% - 8rem); }
+#fc-details { margin-left:auto; }
+.fc-stage { display:grid; grid-template-columns:1fr 1fr; background:#252b38; border-radius:.4rem; overflow:hidden; }
+.fc-stage figure { min-width:0; padding:1rem .8rem .4rem; }
+.fc-stage figure + figure { border-left:1px solid #515966; }
+.fc-stage canvas { width:100%; height:clamp(18rem,49vh,40rem); display:block; }
+#fc-frame { touch-action:none; cursor:move; }
+.fc-stage figcaption { text-align:center; margin-top:.6rem; font-size:.82rem; color:#e2e6ee; }
+#fc-options, #fc-strip { display:flex; gap:.7rem; overflow:auto; padding:.25rem .15rem; margin-top:.65rem; }
+#fc-options button, #fc-strip button { padding:.35rem; min-width:8.2rem; font-size:.82rem; white-space:nowrap; }
+#fc-options canvas { display:block; height:5rem; width:100%; background:#e2e5ea; margin-bottom:.25rem; }
+#fc-strip img { display:block; height:6.5rem; width:100%; object-fit:contain; margin-bottom:.25rem; background:var(--mount); }
+#fc-strip button { min-width:6.5rem; }
+.fc-controls output { min-width:3.7em; color:var(--iris); }
+.fc-reading { display:grid; grid-template-columns:1fr 1fr; gap:1rem; line-height:1.65; margin-top:1.2rem; }
+.fc-reading p { margin:.2rem 0; }
+#fc-verdict { color:#006a64; }
+#fc-verdict.attention, #fc-alert { color:var(--amber); }
+.fc-hint { max-width:none; margin:1rem 0 1.25rem; padding:.55rem .9rem; background:var(--mount); }
+.compose h3 { font-size:1.08rem; margin-bottom:.5rem; }
+@media (max-width:720px) {
+  .compose button, .compose select { font-size:.85rem; }
+  .composer-top, .fc-tools, .fc-controls { gap:.6rem; }
+  #fc-save { margin-left:0; }
+  .fc-stage figure { padding:.5rem .3rem; }
+  .fc-stage canvas { height:clamp(13rem,54vw,24rem); }
+  .fc-stage figcaption { font-size:.74rem; }
+  .fc-reading { grid-template-columns:1fr; }
+}
+@media print { .compose {display:none;} }
+
 /* A tablet's split view can be narrower than a phone in landscape. */
 @media screen {
   @container (max-width: 32rem) {

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from PIL import Image, ImageFilter, features
 
+from . import frame_geometry, framing
 from .adobe_run import _allocate, _hash_file, delivery_sources
 from .photoshop_run import enabled_for, use_results
 
@@ -80,13 +81,18 @@ def _transcode(photo, out, fmt, quality, profile):
     photo.save(out, format=fmt.upper(), **options)
 
 
-def _encode(row, target, settings):
+def _output_size(original_size, limit):
+    scale = min(1, limit / max(original_size)) if limit else 1
+    return [max(1, round(v*scale)) for v in original_size]
+
+
+def _encode(row, target, settings, frame=None):
     fmt, quality = settings["format"], settings["quality"]
     profile, limit = settings["profile"], settings["long_edge"]
-    original_size = row["size"]
-    scale = min(1, limit / max(original_size)) if limit else 1
-    size = [max(1, round(v*scale)) for v in original_size]
-    copy = fmt == "png" and profile == "original" and size == original_size
+    original_size = frame["size"] if frame else row["size"]
+    size = _output_size(original_size, limit)
+    identity = not frame or (frame["angle"] == 0 and row["size"] == original_size)
+    copy = identity and fmt == "png" and profile == "original" and size == original_size
     source = Path(row["render_path"])
     with source.open("rb") as stream, target.open("xb") as out:
         if copy:
@@ -96,12 +102,15 @@ def _encode(row, target, settings):
                 if (photo.format != "PNG" or photo.mode not in ("RGB", "RGBA")
                         or getattr(photo, "is_animated", False) or list(photo.size) != row["size"]):
                     raise ValueError(f"显影图格式或尺寸异常 {source}")
-                output = photo if size == original_size else photo.resize(tuple(size), Image.Resampling.LANCZOS)
+                output = photo if identity else frame_geometry.render(photo, frame)
+                if size != original_size:
+                    output = output.resize(tuple(size), Image.Resampling.LANCZOS)
                 if profile != "original":
                     radius, amount = (.6, 24) if profile == "social" else (1.1, 32)
                     sharpened = output.convert("RGB").filter(ImageFilter.UnsharpMask(radius, amount, 4))
                     if output.mode == "RGBA":
                         sharpened.putalpha(output.getchannel("A"))
+                    sharpened.info.update(output.info)
                     output = sharpened
                 _transcode(output, out, fmt, quality, profile)
     with Image.open(target) as check:
@@ -112,6 +121,21 @@ def _encode(row, target, settings):
     if copy and checksum != row["sha256"]:
         raise ValueError(f"PNG 复制校验失败 {target}")
     return checksum, size
+
+
+def _outputs(steps, sources, settings):
+    for i, photo in enumerate(steps["photos"], 1):
+        row = sources[photo["uuid"]]
+        if not framing.delivery_enabled(steps):
+            yield i, photo, row, None
+            continue
+        for ratio, _ in framing.selected_frames(photo):
+            frame = frame_geometry.resolve(photo, ratio, row["size"])
+            size = _output_size(frame["size"], settings["long_edge"])
+            issues = frame_geometry.quality(size, photo["frame_plan"]["limits"])
+            if issues:
+                raise ValueError(f'{photo["source_path"]} · {ratio} · 输出缩放后' + "、".join(issues))
+            yield i, photo, row, frame
 
 
 def export_final(job: Path, run: str, settings: dict, *, include_adobe=False, lightroom_only=False):
@@ -128,18 +152,20 @@ def export_final(job: Path, run: str, settings: dict, *, include_adobe=False, li
             if _hash_file(Path(row["render_path"])) != row["sha256"]:
                 raise ValueError(f'显影图或 Adobe 结果已更改 {row["source_path"]}')
 
+        outputs = list(_outputs(steps, sources, settings))
         folder = _allocate(parent, "export")
         partial = folder / "photos.partial"
         partial.mkdir()
         photos = []
-        for i, photo in enumerate(steps["photos"], 1):
-            row = sources[photo["uuid"]]
+        for i, photo, row, frame in outputs:
             stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(row["source_path"]).stem)[:64]
-            filename = f"{i:05d}_{stem}.{EXTENSIONS[fmt]}"
-            checksum, size = _encode(row, partial / filename, settings)
+            suffix = "_" + frame["ratio"].replace(":", "x") if frame else ""
+            filename = f"{i:05d}_{stem}{suffix}.{EXTENSIONS[fmt]}"
+            checksum, size = _encode(row, partial / filename, settings, frame)
             photos.append({**{k: row[k] for k in ("source_path", "catalog_id", "uuid", "copy_uuid",
                                                    "copy_stamp", "actions")},
                            "size": size, "input_size": row["size"],
+                           **({"framing": frame} if frame else {}),
                            **({"photoshop": row["photoshop"]} if desktop else {}),
                            "representative": photo["preview"], "style_group": photo["style_group"],
                            "input_sha256": row["sha256"], "file_name": filename, "sha256": checksum})
@@ -147,13 +173,17 @@ def export_final(job: Path, run: str, settings: dict, *, include_adobe=False, li
     summary = {"schema_version": "delivery/1", "run": run, "format": fmt, "quality": quality,
                "profile": settings["profile"], "long_edge": settings["long_edge"],
                "develop_revision": steps["develop_revision"], "review_revision": steps["review_revision"],
-               "photo_count": len(photos), "adobe_count": sum(bool(p["actions"]) for p in photos) if include_adobe else 0}
+               "photo_count": len(sources),
+               "adobe_count": sum(bool(p["actions"]) for p in sources.values()) if include_adobe else 0}
+    if framing.delivery_enabled(steps):
+        summary.update(file_count=len(photos), framing_revision=steps["framing_revision"],
+                       omitted=framing.summary(steps)["omitted"], sequence=steps["frame_sequence"])
     if desktop:
-        counts = Counter(p["photoshop"]["state"] for p in photos)
+        counts = Counter(p["photoshop"]["state"] for p in sources.values())
         summary.update(photoshop_count=counts["accepted"], photoshop_states=dict(counts))
-        summary["skin_count"] = sum("skin_retouch" in p["actions"] for p in photos)
-        summary["full_size_count"] = sum("assessment" in p["photoshop"] for p in photos)
-        summary["revised_count"] = sum(bool(p["photoshop"].get("history")) for p in photos)
+        summary["skin_count"] = sum("skin_retouch" in p["actions"] for p in sources.values())
+        summary["full_size_count"] = sum("assessment" in p["photoshop"] for p in sources.values())
+        summary["revised_count"] = sum(bool(p["photoshop"].get("history")) for p in sources.values())
     pending = folder / "delivery.json.partial"
     with pending.open("x", encoding="utf-8", newline="\n") as stream:
         json.dump({**summary, "photos": photos}, stream, ensure_ascii=False, sort_keys=True, indent=2)

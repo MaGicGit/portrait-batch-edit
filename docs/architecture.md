@@ -20,9 +20,13 @@ Codex 提示词 → Lightroom 按星级名单、指定选区或文件夹导出�
 | `photoshop.py`、`quality.py` | 核对 PSD 图层与 PNG，检查选区外变化、明暗、肤色、细节和边缘。可定位的异常带图层编号，其余错误保留现场 |
 | `photoshop.ps1`、`retouch.jsx` | 用 [Photoshop 脚本接口](https://helpx.adobe.com/photoshop/using/scripting.html)在本机打开已核验的 PNG，执行点修、向内羽化的保纹理柔肤、颜色与明度分层调整，另存 PSD 和 PNG。脚本固定，方案文字不会作为代码执行 |
 | `automatic.py`、`delivery.py` | [自动出片](automatic.md)串联报告筛选、扫描、联系表和已有的 Lightroom 打样与审片流程。只从同次执行的两阶段已核验结果编码并回读成片。每次另存使用独立目录 |
+| `framing.py`、`frame_geometry.py` | 从对话逐人标注求解各比例候选和建议相册顺序。按显影像素重新核对保护区、面积和分辨率，精修后另存 |
+| `frame_report.py`、`framing.js`、`frame_edits.py`、`frame_proofs.py` | 离线双图对照，手调 JSON 按审阅版本、原片完整路径和 UUID 导入新批次。实际样片按完整渲染摘要和裁剪参数缓存 |
 | `scripts/adobe-connector.js` | 当前 Codex 对话调用已连接的 Adobe 工具，每次返回需实际检查的画面或异步任务进度。详见 [Adobe 执行说明](adobe-codex.md) |
 
 ## 版本和中断恢复
+
+构图观察及求解结果独立记录在 `framing_revision`，包含逐张预览摘要。仅建议的方案保持显影 CSV 不变。交付裁剪时两份 CSV 使用显影版本和构图版本的组合摘要，避免新框复用旧样片认可。未向 Lightroom 传递新的滑块或裁剪字段。实际批次核对交付构图版本、代表照样片及虚拟副本身份。手调报告导入独立目录，不继承运行记录。
 
 本机精修记录 `photoshop/2` 将显影前候选与全尺寸决策分开。每次 `--assess` 只提交已看过的照片。逐张状态从 `full_size` 进入保留、待手工复核或待本机执行。每次调用均以同一份已核验显影图为输入。图层用复核序号和功能命名，如 `P2.light`。像素检查失败和当前对话的视觉反馈共用同一降档规则，每层相对强度只从 100% 降为 50% 或 0%，不会反复升降。各次 PSD、PNG、对照和原因记录在独立目录与 `photoshop.json`。
 

@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import portrait, skin
+from . import frame_proofs, framing, portrait, skin
 from .adobe_steps import LABELS
 from .lightroom_export import request_copies
 from .plan import _digest, _publication_lock, load_json, verified_steps
@@ -73,6 +73,7 @@ def _has_identity(steps):
 
 def preflight(steps):
     return {"develop_revision": steps["develop_revision"], "review_revision": steps["review_revision"],
+            **({"framing": framing.summary(steps)} if "framing" in steps else {}),
             "retouch_strength": steps.get("retouch_strength", "natural"),
             "lightroom_identity": _has_identity(steps),
             "photos": [{"source_path": p["source_path"], "uuid": p["uuid"], "preview": p["preview"],
@@ -106,6 +107,8 @@ def _read_manifest(folder, phase, steps, digest):
 
 def _load_phase(run, phase, steps, digest):
     saved = load_json(run / (phase + ".json"))
+    if saved.get("framing_revision") != (steps.get("framing_revision") if framing.delivery_enabled(steps) else None):
+        raise ValueError("交付构图已改变，请重新打样和审片")
     if (saved["develop_revision"] != steps["develop_revision"] or saved["digest"] != digest
             or not re.fullmatch(phase + r"-\d+", saved["folder"])):
         raise ValueError("显影版本已改变，请重新生成代表照")
@@ -116,7 +119,16 @@ def _load_phase(run, phase, steps, digest):
     photos = saved["photos"]
     if rows != [{k: p[k] for k in p if k not in ("sha256", "size")} for p in photos]:
         raise ValueError("副本交接清单已更改")
+    if phase == "preview" and framing.delivery_enabled(steps):
+        if saved.get("framing_proofs") != _proofs(run, steps, photos):
+            raise ValueError("代表照裁剪样片已改变，请重新打样")
     return photos
+
+
+def _proofs(folder, steps, rows):
+    by_id = {p["uuid"]: p for p in steps["photos"]}
+    return {r["uuid"]: frame_proofs.make(folder, by_id[r["uuid"]], r, r["render_path"], r["sha256"])
+            for r in rows}
 
 
 def _check_image(row):
@@ -132,8 +144,11 @@ def _render(job, run, phase, steps, digest, reviewed):
     rows = _read_manifest(folder, phase, steps, digest)
     for row in rows:
         row.update(_image(Path(row["render_path"])))
+    extra = {}
+    if framing.delivery_enabled(steps):
+        extra.update(framing_revision=steps["framing_revision"], framing_proofs=_proofs(run, steps, rows))
     _write(run / (phase + ".json"), {"folder": folder.name, "develop_revision": steps["develop_revision"],
-                                     "digest": digest, "photos": rows})
+                                     "digest": digest, "photos": rows, **extra})
     return rows
 
 
@@ -340,7 +355,7 @@ def _skin_groups(photos, desktop):
         yield "</div>"
 
 
-def _comparison(run, steps, renders, queue, *, desktop=None):
+def _comparison(run, steps, renders, queue, *, desktop=None, proofs=None):
     escape = html.escape
     parts = ['<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>显影与试修对照</title>',
              '<meta name="viewport" content="width=device-width,initial-scale=1">',
@@ -361,6 +376,7 @@ def _comparison(run, steps, renders, queue, *, desktop=None):
                      f'<p>{escape(p["source_path"])}</p><div>')
         captions = [("输入预览", p["preview_path"]), ("Lightroom 显影", r["render_path"])]
         notes = []
+        proof_path, proof_stamp = r["render_path"], r["sha256"]
         if "hand_reference" in p:
             captions.insert(1, ("手调代表照", p["hand_reference"]))
         if comparison := p.get("style_comparison"):
@@ -377,6 +393,8 @@ def _comparison(run, steps, renders, queue, *, desktop=None):
                 notes.append("下列为预览候选，须逐张复核显影图后决定。")
             if item.get("output"):
                 captions.append(("Photoshop · " + item["label"], item["output"]))
+                if item["state"] in ("inspect", "accepted"):
+                    proof_path, proof_stamp = item["output"], item["output_sha256"]
                 label = "皮肤选区及局部对照" if item.get("skin_checks") else "局部对照"
                 captions.append((label + " · 左为显影", item["proof"]))
             for step in item["steps"]:
@@ -404,8 +422,20 @@ def _comparison(run, steps, renders, queue, *, desktop=None):
             step = e["step"]
             if e.get("output"):
                 captions.append(("Adobe " + step["id"], e["output"]))
+                proof_path, proof_stamp = e["output"], e["output_sha256"]
             status = "试修已认可" if e["approved"] else STATES[e["state"]]
             notes.append(f'{step["id"]} {LABELS[step["action"]]} · {status} {REASONS.get(e["reason"], "")}')
+        if framing.delivery_enabled(steps):
+            frames = frame_proofs.make(run, p, r, proof_path, proof_stamp)
+            if proofs is not None:
+                proofs[p["uuid"]] = frames
+            notes.append("裁剪打样 · " + p["framing"]["reason"])
+            for frame in frames:
+                spec = frame["spec"]
+                ratio = {"full": "完整原图", "original": "原比例"}.get(spec["ratio"], spec["ratio"])
+                label = (f'裁剪样片 · {ratio} · 保留 {spec["area"]:.1%} · '
+                         f'{spec["size"][0]} × {spec["size"][1]} px')
+                captions.append((escape(label), frame["path"]))
         for label, path in captions:
             url = escape(Path(path).as_uri())
             parts.append(f'<a href="{url}"><img loading="lazy" src="{url}" alt="{label}">{label}</a>')
@@ -440,6 +470,7 @@ def execute(job, command, *, run=None, actions=(), key=None, confirmed=False, re
         raise ValueError("缺少唯一的 Lightroom 照片身份或显影指纹，请重新从 Lightroom 导出")
     if command in ("preview", "batch"):
         _require_confirmed(confirmed)
+        framing.check_ready(steps)
     if (command == "preview") != (run is None):
         raise ValueError("preview 生成新编号，后续操作须指定已有 --run")
     folder = _run_path(job, run)
@@ -466,5 +497,7 @@ def execute(job, command, *, run=None, actions=(), key=None, confirmed=False, re
                                 input_sha256=entry["sha256"], attempt=entry["attempt"] + int(command == "retry"))
             _write(path, records)
             queue = _queue(folder, steps, renders, records, actions)
-        report = _comparison(folder, steps, renders, queue)
-        return {"run": folder.name, "report": report, "rendered": len(renders), "queue": queue}
+        proofs = {}
+        report = _comparison(folder, steps, renders, queue, proofs=proofs)
+        return {"run": folder.name, "report": report, "rendered": len(renders), "queue": queue,
+                **({"framing_proofs": proofs} if proofs else {})}

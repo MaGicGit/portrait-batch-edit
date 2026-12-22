@@ -11,7 +11,7 @@ from pathlib import Path, PureWindowsPath
 
 from jsonschema import Draft202012Validator
 
-from . import style
+from . import framing, style
 from .adobe_steps import build_steps, write_steps
 from .formats import digest as _digest, load_json, path_key as _norm_path
 from .report import write_report
@@ -70,6 +70,9 @@ def _normalize(manifest, plan, *, job=None):
     if error:
         raise ValueError(f"{error.json_path}: {error.message}")
     inputs = style.load_inputs(job, manifest, plan)
+    if ("framing_revision" in plan or "frame_sequence" in plan
+            or any("frame_plan" in p for p in plan["photos"])):
+        raise ValueError("请使用原始构图观察，不能直接导入已计算的构图结果")
     if "style_input" in plan or "sync_input" in plan or any("style_trace" in item for item in plan["photos"]):
         raise ValueError("请用原始 ai-edit-plan.json，不能将已计算风格的方案再次作为输入")
     receipt = {}
@@ -260,6 +263,7 @@ def _prepare(manifest_path, plan_path):
         if not original or read_lightroom_manifest(Path(original)) != manifest:
             raise ValueError("批次清单与按星级导出的原片不一致，请重新核对导出清单")
     plan = _normalize(manifest, load_json(plan_path), job=Path(manifest_path).resolve().parent)
+    framing.compile_plan(plan, manifest)
     rows = sorted((_application_row(photo) for photo in plan["photos"]), key=lambda row: row["source_path"])
     # Older manifests may supply slider baselines without a Lightroom Develop fingerprint.
     baselines = {p["source_path"]: p["current_settings"] for p in manifest["photos"]
@@ -275,7 +279,8 @@ def verified_steps(job: Path) -> tuple[dict, str]:
     out = job / "output"
     with _publication_lock(out):
         plan, rows, baselines = _prepare(job / "manifest.json", job / "ai-edit-plan.json")
-        legacy = _legacy_csv_revision(out, rows, plan["develop_revision"], baselines)
+        legacy = None if framing.delivery_enabled(plan) else _legacy_csv_revision(
+            out, rows, plan["develop_revision"], baselines)
         if legacy:
             plan["legacy_csv_revision"] = legacy
         steps = build_steps(plan)
@@ -304,8 +309,8 @@ def validate_and_export(manifest_path: str | Path, plan_path: str | Path,
              "report": "report.html", "preview_csv": "preview-plan.csv", "apply_csv": "apply-plan.csv"}
     with _publication_lock(out), tempfile.TemporaryDirectory(dir=out) as staging:
         stage = Path(staging)
-        revision = plan["develop_revision"]
-        legacy = _legacy_csv_revision(out, rows, revision, baselines)
+        revision = framing.application_revision(plan)
+        legacy = None if framing.delivery_enabled(plan) else _legacy_csv_revision(out, rows, revision, baselines)
         if legacy:
             plan["legacy_csv_revision"] = legacy
         payload = json.dumps(plan, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)

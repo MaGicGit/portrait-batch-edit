@@ -6,9 +6,9 @@ import math
 from pathlib import Path
 from statistics import median
 
-from . import adobe_run
+from . import adobe_run, framing as composition
 from .formats import digest, load_json
-from .plan import BOUNDS, _publication_lock, verified_steps
+from .plan import BOUNDS, SCHEMA, _publication_lock, verified_steps
 
 
 def _library():
@@ -31,20 +31,35 @@ def _read():
                     or any(k not in BOUNDS or isinstance(v, bool) or not isinstance(v, (float, int))
                            or not math.isfinite(v) for k, v in entry["deltas"].items())):
                 raise ValueError("偏好记录已更改或无效，请核对 preferences.json")
+            if "framing" in entry:
+                sample = entry["framing"]
+                if (not isinstance(sample, dict) or set(sample) != {"shot", "ratio", "target"}
+                        or not all(SCHEMA.evolve(schema={"$ref": "#/$defs/" + kind}).is_valid(sample[field])
+                                   for field, kind in (("shot", "shot"), ("ratio", "ratio"),
+                                                       ("target", "compositionTarget")))):
+                    raise ValueError("构图偏好记录无效")
     return data["profiles"]
 
 
 def _summary(profile, examples):
     if not examples:
         raise ValueError(f"找不到偏好档案 {profile}")
-    notes, readings = [], {}
+    notes, readings, framing = [], {}, {}
     for key in sorted(examples):
         entry = examples[key]
         if entry["note"] and entry["note"] not in notes:
             notes.append(entry["note"])
         for slider, value in entry["deltas"].items():
             readings.setdefault(slider, []).append(value)
+        if sample := entry.get("framing"):
+            values = framing.setdefault(sample["shot"], {}).setdefault(sample["ratio"], {})
+            for name, value in sample["target"].items():
+                values.setdefault(name, []).append(value)
+    for ratios in framing.values():
+        for ratio, values in ratios.items():
+            ratios[ratio] = {k: round(median(v), 6) for k, v in values.items()}
     return {"profile": profile, "version": digest(examples), "count": len(examples),
+            **({"framing": framing} if framing else {}),
             "notes": notes, "deltas": {k: round(median(v), 8) for k, v in readings.items()},
             "sample_counts": {k: len(v) for k, v in readings.items()}}
 
@@ -117,10 +132,31 @@ def _edit(profile, confirmed, action):
         return {"profile": profile, "count": len(entries), **result}
 
 
-def remember(*, profile, note="", job=None, group=None, slider=(), replace=None, confirmed=False):
+def _composition_example(job, group, ratio, run):
+    job = Path(job).expanduser().resolve()
+    with adobe_run.render_session(job, run, require_batch=False) as (steps, _, renders, _):
+        if not composition.delivery_enabled(steps) or ratio == "full":
+            raise ValueError("请指定有实际打样的构图交付比例")
+        rep = next((p for p in steps["photos"] if p["preview"] and p["style_group"] == group), None)
+        variant = rep and rep["frame_plan"]["variants"].get(ratio)
+        if not variant or variant["omitted"] or variant["selected"]["blocked"]:
+            raise ValueError("找不到已认可的代表照构图")
+        row = next(r for r in renders if r["uuid"] == rep["uuid"])
+        adobe_run._check_image(row)
+        return {"origin": "framing", "deltas": {}, "example": digest([steps["framing_revision"], group, ratio]),
+                "framing": {"shot": rep["framing"]["shot"], "ratio": ratio, "target": variant["selected"]["metrics"]}}
+
+
+def remember(*, profile, note="", job=None, group=None, slider=(), replace=None, confirmed=False,
+             framing=None, run=None):
     if (job is None) != (group is None) or (not job and (slider or not note.strip())):
         raise ValueError("请给出文字偏好，或同时指定已认可的批次与风格组")
-    data = _example(job, group, slider) if job else {"origin": "note", "deltas": {}}
+    if framing is not None or run is not None:
+        if not job or not framing or not run or slider or not confirmed:
+            raise ValueError("记忆构图需明确同意并指定已审批次、代表组、执行编号和比例，请单独保存滑块")
+        data = _composition_example(job, group, framing, run)
+    else:
+        data = _example(job, group, slider) if job else {"origin": "note", "deltas": {}}
 
     def add(entries):
         original = None

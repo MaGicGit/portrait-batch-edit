@@ -8,7 +8,7 @@ import math
 import re
 from pathlib import Path
 
-from . import portrait, skin
+from . import framing, portrait, skin
 
 
 TARGETS = {"facial_skin": "人物 → 面部皮肤", "iris_pupil": "人物 → 虹膜和瞳孔",
@@ -69,10 +69,14 @@ def _photo_steps(photo, strength, refs, samples):
     match = photo.get("style_match")
     comparison = {"reason": match["reason"], "references": {
         key: refs[key]["preview_path"] for key in match["references"]}} if match else None
+    if comparison and (ref := photo.get("framing", {}).get("reference")):
+        comparison["references"][ref] = refs[ref]["preview_path"]
     sample = samples.get(photo["style_group"]) if photo["preview"] else None
     return {**{k: photo[k] for k in IDENTITY}, "notes": notes, "photoshop_assessment": status,
+            **({k: photo[k] for k in ("framing", "frame_plan")} if "frame_plan" in photo else {}),
             **({"style_comparison": comparison} if comparison else {}),
-            **({"hand_reference": sample["render_path"]} if sample and sample["changes"] else {}),
+            **({"hand_reference": sample["render_path"]} if sample and (
+                sample["changes"] or photo.get("framing", {}).get("hand_target")) else {}),
             "lightroom": lr, "photoshop": ps}
 
 
@@ -117,7 +121,9 @@ def build_steps(plan: dict) -> dict:
     return {"schema_version": "adobe-steps/1", "example_only": plan.get("example_only", False),
             **({"retouch_strength": plan["retouch_strength"]} if "retouch_strength" in plan else {}),
             "develop_revision": plan["develop_revision"], "review_revision": plan["review_revision"],
-            "csv_revision": plan.get("legacy_csv_revision", plan["develop_revision"]),
+            **({k: plan[k] for k in ("framing", "framing_revision", "frame_sequence")}
+               if "framing_revision" in plan else {}),
+            "csv_revision": framing.application_revision(plan),
             "global_style_summary": plan.get("global_style_summary", ""), "style_groups": groups,
             "photos": [_photo_steps(p, plan.get("retouch_strength", "natural"),
                                     plan.get("style_input", {}).get("references", {}),
@@ -199,6 +205,16 @@ def markdown(steps: dict) -> str:
         lines.extend(["**02　Photoshop 精修**", "", ASSESSMENT[photo["photoshop_assessment"]], ""])
         for step in photo["photoshop"]:
             lines.extend(_step_lines(step))
+        if "frame_plan" in photo:
+            mode = "审片通过后按比例另存" if framing.delivery_enabled(steps) else "仅供建议"
+            lines.extend([f"**03　重新构图 · {mode}**", "", _text(photo["framing"]["reason"]), ""])
+            for ratio, variant in photo["frame_plan"]["variants"].items():
+                decision = variant["selected"]
+                status = "略过此比例" if variant["omitted"] else decision["name"]
+                notes = "、".join(decision["blocked"] + decision["notes"])
+                lines.append(f'- {_text(ratio)} · {_text(status)} · 保留 {decision["area"]:.1%} · '
+                             f'顺时针 {decision["edit"]["angle"]:g}°　{_text(notes)}')
+            lines.append("")
     lines.extend(["---", "", "**审片**　对照原片预览、Lightroom 显影图和获准的 Adobe 试修图。"
                   "核对肤色、纹理与蒙版边缘。先审每组代表照，再按每张自己的参数执行。", ""])
     return "\n".join(lines)

@@ -6,7 +6,7 @@ import json
 import os
 import sys
 
-from . import adobe_run, automatic, memory, photoshop_run, style, style_sync
+from . import adobe_run, automatic, frame_edits, memory, photoshop_run, style, style_sync
 from .contact_sheets import make_contact_sheets
 from .delivery import ALIASES, EXTENSIONS
 from .lightroom_export import export_lightroom
@@ -51,6 +51,7 @@ def _style_commands(sub):
     sync.add_argument("--group", action="append", default=[], help="仅同步指定风格组，可重复")
     sync.add_argument("--slider", action="append", default=[], help="仅同步指定滑块，可重复")
     sync.add_argument("--strength", type=float, default=1, help="同组其他照片采用的变化比例，0～1")
+    sync.add_argument("--framing", action="store_true", help="保留手调打样供当前对话看图同步构图意图")
     profiles = stages.add_parser("profiles", help="列出本机档案或浏览某一档案")
     profiles.set_defaults(handler=memory.profiles)
     profiles.add_argument("--profile", help="查看该档案的全部偏好记录和汇总")
@@ -61,6 +62,8 @@ def _style_commands(sub):
     save.add_argument("--job", help="已审并获认可的匹配或同步批次")
     save.add_argument("--group", help="已审代表照的风格组 ID")
     save.add_argument("--slider", action="append", default=[], help="只记住这些滑块，可重复")
+    save.add_argument("--framing", metavar="RATIO", help="只记住已认可代表照在该画幅下的构图偏好")
+    save.add_argument("--run", help="记忆构图时指定实际打样的执行编号")
     forget = stages.add_parser("forget", help="移除一条记录或重置单个偏好档案")
     forget.set_defaults(handler=memory.forget)
     scope = forget.add_mutually_exclusive_group(required=True)
@@ -129,6 +132,11 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     _auto_commands(sub)
     _style_commands(sub)
+    frame = sub.add_parser("frame", help="导入构图审阅报告导出的手调框")
+    edits = frame.add_subparsers(required=True).add_parser("import", help="另建待审批次，不继承旧版认可")
+    edits.set_defaults(handler=frame_edits.import_edits)
+    edits.add_argument("--job", required=True)
+    edits.add_argument("--edits", required=True, help="构图审阅报告导出的 framing-edits.json")
 
     p_scan = sub.add_parser("scan", help="Scan a folder of rendered images and RAW filenames")
     p_scan.add_argument("--input", required=True)
@@ -179,12 +187,12 @@ def main() -> None:
     adobe.add_argument("--reason", choices=adobe_run.REASONS)
 
     args = parser.parse_args()
-    if args.command in ("auto", "style"):
+    if args.command in ("auto", "style", "frame"):
         try:
             options = {k: v for k, v in vars(args).items() if k not in ("command", "handler")}
             data = args.handler(**options)
         except (OSError, ValueError, RuntimeError, KeyError, TypeError, csv.Error) as exc:
-            label = "自动出片" if args.command == "auto" else "风格处理"
+            label = {"auto": "自动出片", "style": "风格处理", "frame": "构图导入"}[args.command]
             parser.exit(1, f"{label}未完成\n{exc}\n")
         print(json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False))
     elif args.command == "adobe":

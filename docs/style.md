@@ -75,6 +75,8 @@ $sync.warnings
 
 省略 `--group` 或 `--slider` 时分别考虑所有组或全部支持的全局滑块。两者都可重复。插件只读定位本版代表照并导出实际 PNG，不修改目录选区。对 0.6 版创建的副本，按实际打样时回读的值比较，包含原方案未写的滑块。旧版缺少实际读数时按原有目标和继承值估算，并忽略 Lightroom 的正常舍入误差。裁切、蒙版、相机配置文件等不推广，仍需手工复核。
 
+**同步构图**时使用 `style sync --framing`，只读导出手调样片，省略 `--slider` 时不附带滑块变化。返回 `needs_framing_observation` 后，核对各组真实画面并填写 `hand_target`。若调整来自 HTML 报告的 JSON，直接用 `frame import`。参考图只借构图、代表照构图数值记忆及这两类同步操作，见[构图手册](../.agents/skills/portrait-batch-edit/references/framing.md)。
+
 代表照采用限幅后的手调目标。其余照片从各自上一版的最终值出发，同组变化量上限取 `develop-settings.json` 的 `review_delta`，未指定时取滑块许可区间的四分之一。再乘以 `--strength`，默认 1，0 表示只改代表照。若同组校正为 +0.20 EV，某片原目标为 -0.10 EV，力度 0.5，则该片新目标为 0 EV。RAW 绝对色温与 JPEG 增量色温不混用。超过限制的变化和跳过的项目列在报告中。
 
 - 返回 `no_supported_changes` 时，说明没有可用的新目标。检查筛选范围和不支持的调整，不生成空方案。

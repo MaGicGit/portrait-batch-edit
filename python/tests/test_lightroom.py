@@ -368,6 +368,147 @@ class LightroomWorkflow(unittest.TestCase):
         self.assertEqual(json.loads((job / "auto.json").read_bytes())["output"]["quality"], 83)
         self.assertEqual(self.counts(), [1, 0, 1])
 
+    def framing_plan(self, mode="deliver"):
+        self.plan["framing"] = {"mode": mode, "ratios": ["original", "1:1", "full"]}
+        for photo in self.plan["photos"]:
+            photo["framing"] = dict(shot="half", series="室内", reason="保留脸和手",
+                                    anchor=[.5,.4], subjects=[dict(id="P1", box=[.2,.18,.8,.9],
+                                        protect=[dict(label="脸", box=[.4,.29,.6,.48])])])
+        self.compile_plan()
+
+    def test_framing_real_proofs_delivery_versions_and_repeat(self):
+        self.framing_plan()
+        before = self.auto_cli("preview", "--job", self.job)
+        self.assertFalse(before["framing"]["blocked"])
+        self.assertEqual(self.counts(), [0, 0, 0])
+        preview = self.auto_cli("preview", "--job", self.job, "--confirmed")
+        self.assertEqual(self.counts(), [1, 0, 1])
+        self.assertIn("裁剪样片", Path(preview["comparison"]).read_text("utf-8"))
+        proofs = preview["framing_proofs"]["id-1"]
+        self.assertEqual(len(proofs), 3)
+        self.assertEqual(proofs[1]["spec"]["size"], [20, 20])
+        for proof in proofs:
+            with Image.open(proof["path"]) as img:
+                self.assertEqual(list(img.size), proof["spec"]["size"])
+        with self.assertRaisesRegex(ValueError, "明确认可"):
+            automatic.finish(self.job, preview["run"])
+        self.assertFalse((self.job / "final").exists())
+        result = self.auto_cli("finish", "--job", self.job, "--run", preview["run"], "--reviewed", "--format", "png")
+        self.assertEqual((result["photo_count"], result["file_count"]), (3, 9))
+        photos = load_json(result["manifest"])["photos"]
+        self.assertEqual(len({p["file_name"] for p in photos}), 9)
+        self.assertEqual([p["framing"]["ratio"] for p in photos[:3]], ["original", "1:1", "full"])
+        for item, proof in zip(photos, proofs):
+            self.assertEqual(item["framing"], proof["spec"])
+            with Image.open(Path(result["directory"]) / item["file_name"]) as img:
+                self.assertEqual(list(img.size), proof["spec"]["size"])
+        self.assertEqual(photos[2]["sha256"], photos[2]["input_sha256"])
+        self.assertIsNone(self.g.settings(1, True).CropTop)
+        self.assertEqual(self.counts(), [1, 1, 1])
+        self.assertEqual(Path(automatic.export(self.job, preview["run"], file_format="png")["manifest"]).read_bytes(),
+                         Path(result["manifest"]).read_bytes())
+        self.plan["photos"][1]["framing"]["anchor"] = [.53, .41]
+        self.compile_plan()
+        with self.assertRaisesRegex(ValueError,"构图已改变"):
+            automatic.export(self.job, preview["run"])
+        self.assertIn("代表照", self.apply("apply"))
+
+    def test_framing_blocks_risks_and_changed_proofs_before_batch(self):
+        self.framing_plan()
+        self.plan["photos"][1]["framing"]["overrides"] = {"original":dict(center=[.5,.5],scale=.45,angle=0)}
+        self.compile_plan()
+        self.assertEqual(automatic.preview(self.job)["status"], "needs_framing_changes")
+        with self.assertRaisesRegex(ValueError, "保留面积"):
+            self.with_plugin(automatic.preview, self.job, confirmed=True)
+        self.assertEqual(self.counts(), [0,0,0])
+        self.framing_plan()
+        sample = self.with_plugin(automatic.preview, self.job, confirmed=True)
+        Path(sample["framing_proofs"]["id-1"][0]["path"]).write_bytes(b"corrupt test sample")
+        with self.assertRaisesRegex(ValueError, "样片已改变"):
+            self.with_plugin(automatic.finish, self.job, sample["run"], reviewed=True)
+        self.assertEqual(self.counts(), [1,0,1])
+
+    def test_framing_suggestion_never_crops_delivery(self):
+        prior = (self.job / "output/apply-plan.csv").read_bytes()
+        self.framing_plan("suggest")
+        self.assertEqual(prior, (self.job / "output/apply-plan.csv").read_bytes())
+        preview = self.with_plugin(automatic.preview, self.job, confirmed=True)
+        self.assertNotIn("framing_proofs", preview)
+        result = self.with_plugin(automatic.finish, self.job, preview["run"], reviewed=True, file_format="png")
+        items = load_json(result["manifest"])["photos"]
+        self.assertEqual(len(items), 3)
+        self.assertTrue(all(p["size"] == [20,40] and p["sha256"] == p["input_sha256"] for p in items))
+
+    def test_framing_desktop_coordinates_and_approved_render(self):
+        self.framing_plan()
+        args = self.desktop_plan()
+        with patch("portrait_edit.photoshop.render", side_effect=self.mock_desktop_render):
+            preview = self.auto_cli("preview", "--job", self.job, "--confirmed", "--photoshop")
+            self.assertEqual(preview["photoshop"][0]["size"], [20,40])
+            review = self.review_renders(preview)
+            first = review["photoshop"][0]
+            approved = self.auto_cli("photoshop", *args, "--accept", first["check_key"])
+            with Image.open(approved["framing_proofs"]["id-1"][1]["path"]) as image:
+                self.assertEqual(image.getpixel((10,10)), (122,17,16))
+            batch = self.review_renders(self.auto_cli("finish", *args, "--reviewed", "--photoshop"))
+            self.auto_cli("photoshop", *args, "--reject", batch["photoshop"][1]["check_key"])
+            done = self.auto_cli("export", *args, "--format", "png")
+        self.assertEqual((done["photoshop_count"], done["full_size_count"], done["file_count"]), (1,3,9))
+        items = load_json(done["manifest"])["photos"]
+        for i, expected in ((1,(122,17,16)),(4,(110,20,30))):
+            with Image.open(Path(done["directory"]) / items[i]["file_name"]) as image:
+                self.assertEqual(image.getpixel((10,10)), expected)
+                self.assertEqual(image.size, (20,20))
+
+    def test_framing_memory_and_hand_crop_only(self):
+        self.framing_plan()
+        review = self.with_plugin(automatic.preview, self.job, confirmed=True)
+        with patch.object(Path, "home", return_value=Path(self.g.requestHome)):
+            self.assertFalse(memory.profiles()["profiles"])
+            memory.remember(profile="构图", job=self.job, group="A", framing="original",
+                            run=review["run"], confirmed=True)
+            info = memory.profiles(profile="构图")
+            self.assertIn("original", info["framing"]["half"])
+            self.assertNotIn("source_path", str(info))
+            self.assertFalse(info["deltas"])
+            frozen = style.prepare(self.job, preferences="构图")
+            memory.forget(profile="构图", reset=True, confirmed=True)
+        self.plan["style"] = {"input_key":frozen["input_key"],"observations":{}}
+        for p in self.plan["photos"]:
+            p["framing"]["memory_weight"] = .7
+            p["style_match"] = dict(references=[], reason="仅构图", memory_weight=0, delta={})
+        self.compile_plan()
+        normalized = load_json(self.job / "output/normalized-plan.json")
+        self.assertIn("同景别构图偏好", str(normalized["photos"][0]["frame_plan"]))
+        self.g.settings(1,True).CropTop = .05
+        self.g.settings(1,True).Texture = 9
+        self.framing_plan()
+        result = self.with_plugin(style_sync.sync, self.job, run=review["run"], group=["A"], framing=True)
+        self.assertEqual(result["status"], "needs_framing_observation")
+        new = Path(result["job"])
+        with self.assertRaisesRegex(ValueError, "hand_target"):
+            automatic.preview(new)
+        raw = load_json(result["plan"])
+        raw["photos"][0]["framing"]["hand_target"] = {"original": dict(x=.49, y=.38, height=.84)}
+        Path(result["plan"]).write_text(json.dumps(raw),"utf-8")
+        before = automatic.preview(new)
+        self.assertEqual(before["status"],"awaiting_preview_confirmation")
+        prepared = load_json(new / "output/normalized-plan.json")
+        self.assertNotIn("Texture",prepared["photos"][0]["global_settings"])
+        self.assertIn("同步同景别",str(prepared["photos"][1]["frame_plan"]))
+        self.assertEqual(self.counts(), [1,0,1])
+        sample = self.with_plugin(automatic.preview, new, confirmed=True)
+        self.assertEqual(sample["status"], "awaiting_review")
+        self.assertEqual(self.counts(), [2,0,2])
+        # A subsequent slider-only sync must retain the approved geometry and not reuse the old receipt.
+        self.lua.execute('local c=import("LrApplication").activeCatalog(); '
+                         'c:findPhotoByUuid("id-1").copies[2].settings.Texture=5')
+        sync = self.with_plugin(style_sync.sync, new, run=sample["run"], group=["A"], slider=["Texture"])
+        after = load_json(Path(sync["job"]) / "output/normalized-plan.json")
+        for a,b in zip(prepared["photos"], after["photos"]):
+            self.assertEqual(a["frame_plan"]["variants"]["original"]["selected"]["box"],
+                             b["frame_plan"]["variants"]["original"]["selected"]["box"])
+
     def test_auto_export_formats_quality_and_failure_recovery(self):
         preview = self.with_plugin(automatic.preview, self.job, confirmed=True)
         run = preview["run"]

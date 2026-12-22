@@ -78,6 +78,8 @@ def preview(job, *, confirmed=False, photoshop=False):
     result = {"job": str(job), "output": settings, "plan_report": str(paths["report"]),
               "photo_count": len(check["photos"]), "representatives": sum(p["preview"] for p in check["photos"]),
               "develop_revision": check["develop_revision"]}
+    if "framing" in check:
+        result["framing"] = check["framing"]
     if photoshop:
         missing = [p["source_path"] for p in check["photos"] if p["assessment"] == "missing"]
         if missing:
@@ -88,11 +90,14 @@ def preview(job, *, confirmed=False, photoshop=False):
         if areas:
             result.update(skin_regions=len(areas), skin_photos=len({uuid for uuid, _ in areas}))
     if not confirmed:
+        if (check.get("framing", {}).get("mode") == "deliver" and check["framing"]["blocked"]):
+            return {**result, "status": "needs_framing_changes"}
         return {**result, "status": "awaiting_preview_confirmation"}
     run = adobe_run.execute(job, "preview", confirmed=confirmed)
     if photoshop:
         return {**result, **photoshop_run.execute(job, run["run"], apply=True)}
-    return {**result, "status": "awaiting_review", "run": run["run"], "comparison": run["report"]}
+    return {**result, "status": "awaiting_review", "run": run["run"], "comparison": run["report"],
+            **({"framing_proofs": run["framing_proofs"]} if "framing_proofs" in run else {})}
 
 
 def finish(job, run, *, reviewed=False, photoshop=False, **options):

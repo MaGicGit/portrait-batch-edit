@@ -6,7 +6,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from . import full_size, layers, photoshop
+from . import frame_proofs, framing, full_size, layers, photoshop
 from .adobe_run import _allocate, _check_image, _comparison, _hash_file, _write, render_session
 from .formats import digest, load_json
 
@@ -146,9 +146,14 @@ def before_batch(job, run, enabled):
         if data["preview"] != _preview_version(tasks):
             raise ValueError("代表照精修方案已改变，请重新试修和审片")
         representatives = {k: t for k, t in tasks.items() if t["preview"]}
-        version = _reviewed_version(_entries(folder, representatives, data))
+        entries = _entries(folder, representatives, data)
+        version = _reviewed_version(entries)
+        photos = {p["uuid"]: p for p in steps["photos"]}
         for uuid in representatives:
             _check_image(rows[uuid])
+            item = entries[uuid]
+            if framing.delivery_enabled(steps) and item["state"] == "accepted":
+                frame_proofs.make(folder, photos[uuid], rows[uuid], item["output"], item["output_sha256"])
         return version
 
 
@@ -265,7 +270,9 @@ def execute(job, run, *, apply=False, accept=(), reject=(), batch=False, assess=
             _write(path, data)
         if apply or assess or accept or reject or reduce or rollback:
             entries = _entries(folder, tasks, data, verify=set() if verify is not None else None)
-        report = _comparison(folder, steps, [r for r in renders if r["uuid"] in tasks], [], desktop=entries)
+        proofs = {}
+        report = _comparison(folder, steps, [r for r in renders if r["uuid"] in tasks], [], desktop=entries,
+                             proofs=proofs)
         counts = Counter(e["state"] for e in entries.values())
         status = "ready_for_export" if data["batch"] else "awaiting_review"
         if counts["inspect"]:
@@ -275,6 +282,7 @@ def execute(job, run, *, apply=False, accept=(), reject=(), batch=False, assess=
         if counts["full_size"]:
             status = "needs_full_size_review"
         return {"status": status, "run": run, "comparison": report,
+                **({"framing_proofs": proofs} if proofs else {}),
                 "photoshop": list(entries.values()), "counts": dict(counts)}
 
 

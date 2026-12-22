@@ -85,7 +85,7 @@ def _adjust(item, source, photo, sample, strength, warnings):
     return bool(changes)
 
 
-def sync(job, *, run=None, group=(), slider=(), strength=1.0):
+def sync(job, *, run=None, group=(), slider=(), strength=1.0, framing=False):
     job = Path(job).expanduser().resolve()
     if not math.isfinite(strength) or not 0 <= strength <= 1:
         raise ValueError("同组同步力度必须在 0～1 之间")
@@ -125,7 +125,8 @@ def sync(job, *, run=None, group=(), slider=(), strength=1.0):
         name = photo["style_group"]
         if group and name not in group:
             continue
-        changes = _readback(row, sources[row["uuid"]], photo, slider, warnings)
+        # Crop-only requests must not propagate unrelated Develop changes.
+        changes = {} if framing and not slider else _readback(row, sources[row["uuid"]], photo, slider, warnings)
         samples[name] = {"source_path": photo["source_path"], "uuid": row["uuid"],
                          "copy_uuid": row["copy_uuid"], "stamp": row["copy_stamp"], "basis": row["basis"],
                          "before_path": old["render_path"] if old else None, "render_path": row["render_path"],
@@ -139,8 +140,10 @@ def sync(job, *, run=None, group=(), slider=(), strength=1.0):
     info = {"schema_version": "style-sync/1", "parent": str(job), "parent_run": run, "samples": samples,
             "parent_revision": steps["develop_revision"], "strength": strength, "changed_photos": updated,
             "manifest_digest": digest(manifest), "warnings": warnings}
+    if framing:
+        info["framing"] = True
     adobe_run._write(folder / "sync.json", info)
-    if not updated:
+    if not updated and not framing:
         return {**info, "status": "no_supported_changes", "directory": str(folder)}
 
     # Keep the entire former job addressable, including its reviewed CSVs, PSDs and exports.
@@ -154,8 +157,21 @@ def sync(job, *, run=None, group=(), slider=(), strength=1.0):
         (folder / "style").mkdir()
         (folder / "style" / name).write_bytes((job / "style" / name).read_bytes())
     raw["sync_key"] = digest(info)
+    for item in raw["photos"]:
+        obs = item.get("framing", {})
+        previous_targets = obs.pop("hand_target", {})
+        if not previous_targets or (framing and item["style_group"] in samples):
+            continue
+        # A later slider sync has its own receipt. Carry the earlier representative's
+        # solved framing forward, without requiring a fresh crop observation.
+        previous = by_path[path_key(item["source_path"])]["frame_plan"]["variants"]
+        for ratio in previous_targets:
+            chosen = previous[ratio]["selected"]["edit"]
+            obs.setdefault("overrides", {}).setdefault(ratio, dict(chosen, sync=True))
     plan = folder / "ai-edit-plan.json"
     adobe_run._write(plan, raw)
+    if framing:
+        return {**info, "status": "needs_framing_observation", "job": str(folder), "plan": str(plan)}
     paths = validate_and_export(folder / "manifest.json", plan, folder / "output")
     new = load_json(paths["normalized_plan"])
     if new["develop_revision"] == steps["develop_revision"]:
