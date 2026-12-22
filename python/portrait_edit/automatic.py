@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import adobe_run, photoshop_run
+from . import adobe_run, photoshop_run, style
 from .contact_sheets import make_contact_sheets
 from .delivery import export_final, output_settings
 from .formats import digest, load_json
@@ -16,7 +16,8 @@ from .scanner import scan_lightroom_manifest
 
 
 def start(source, *, stars=None, snapshot=None, source_root=None, rating_source="final", latest=False,
-          skip=(), workdir=None, file_format="jpeg", quality=None, destination=None, profile=None, long_edge=None):
+          skip=(), workdir=None, file_format="jpeg", quality=None, destination=None, profile=None, long_edge=None,
+          reference=(), preferences=None):
     settings = output_settings(file_format, quality, destination, profile=profile, long_edge=long_edge)
     options = dict(stars=stars, source_root=source_root, rating_source=rating_source, latest=latest)
     if stars is None or snapshot is None:
@@ -27,14 +28,20 @@ def start(source, *, stars=None, snapshot=None, source_root=None, rating_source=
             return {**stats, "output": settings}
         snapshot = stats["snapshot"]
     selection = select_ratings(source, snapshot=snapshot, skip=skip, **options)
+    inputs = style.resolve_inputs(reference, preferences) if reference or preferences else None
     lr = export_lightroom(workdir, selection=selection)
     job = lr.parent
     manifest = scan_lightroom_manifest(lr, job)
     make_contact_sheets(manifest, job / "contact-sheets")
     config = {"schema_version": "auto/1", "manifest_digest": digest(load_json(manifest)), "output": settings}
+    direction = {}
+    if inputs:
+        config["style_required"] = True
+        direction["style"] = style.freeze(job, *inputs)
     with (job / "auto.json").open("x", encoding="utf-8", newline="\n") as stream:
         json.dump(config, stream, ensure_ascii=False, sort_keys=True, indent=2)
     return {"status": "needs_visual_plan", "job": str(job), "manifest": str(manifest),
+            **direction,
             "index": str(job / "contact-sheets" / "index.json"), "plan": str(job / "ai-edit-plan.json"),
             "photo_count": len(selection["photos"]), "composite_groups": selection["composite_groups"],
             "skipped": selection["skipped"], "output": settings}
@@ -61,6 +68,9 @@ def preview(job, *, confirmed=False, photoshop=False):
     plan = job / "ai-edit-plan.json"
     if not plan.is_file():
         raise ValueError("请先在当前 Codex 对话逐张查看预览并生成 ai-edit-plan.json")
+    if ((job / "auto.json").exists() and load_json(job / "auto.json").get("style_required")
+            and "style" not in load_json(plan)):
+        raise ValueError("本批指定了参考图或偏好，请逐张看图并填写风格匹配方案")
     paths = validate_and_export(job / "manifest.json", plan, job / "output")
     check = adobe_run.execute(job, "check")
     if not check["lightroom_identity"]:

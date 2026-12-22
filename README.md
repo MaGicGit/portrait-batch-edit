@@ -35,6 +35,22 @@
 4. 打开 `output\report.html`。在「同组连拍对照」按拍摄顺序比较脸部亮度与冷暖，点击片名可查看该片滑块的当前值、方案目标、最终值和变化量。「Photoshop 精修候选」列出需要精修或回看原片的位置。在 Lightroom 运行 `Portrait Batch Edit - Apply Plan to Virtual Copies`，选择 `output\preview-plan.csv` 并确认。每组会生成一张名为 `AI Retouch …` 的代表照虚拟副本。在「修改照片」中与原片对照，特别检查肤色、高光和背景。
 5. 满意后运行同一个菜单，选择同一目录的 `apply-plan.csv`，点击「确认并批量应用」。代表照计入最终数量，只为其余照片续做副本。要修改风格时，让 Codex 更新 JSON 再次运行校验，新版方案需要重新预览。
 
+## 参考图、手调同步与个人审美记忆
+
+可以在同一个对话里分三次提出要求。
+
+> $portrait-batch-edit 参考 `D:\样片\秋天` 里的两张照片处理 Lightroom 当前选区。借鉴柔和高光和低饱和的绿色，保留模特自己的肤色。先生成方案。
+
+> 我在 Lightroom 手调了这版代表照。把这组的曝光和橙色饱和度变化同步给同组其他照片，力度一半。先看新方案。
+
+> 我认可新版样片。以后把这一组的橙色饱和度偏好记在「秋日写真」，还要记住保留雀斑。
+
+**参考图**按完整路径编号，Codex 逐张看图、按光线决定每张借鉴什么。报告中可查看参考图、匹配依据和各项增量。实际样片对照页也会并排显示所选参考图。
+
+**手调同步**需要 0.6 或更新的插件。插件只读核对原片与代表照，导出手调后的实际画面。程序在 `原批次\style\sync-001` 等新目录生成方案，按每张各自的显影目标计算。原片、旧版、手调副本和原交付目录保留。需确认后重新打样并审片。
+
+**个人偏好**存放在本机 `%USERPROFILE%\PortraitBatchEdit\preferences.json`。可以说「查看我的修图偏好」「以后用秋日写真档案」「这次忽略偏好」「把默认偏好里的偏暖改成中性」或「清空秋日写真档案」。只记录明确要求保存的文字或已认可的滑块变化。新任务默认沿用名为「默认」的档案，命名档案按需使用。详见[操作与限制](docs/style.md)。
+
 ## 从选片报告或 XMP 开始
 
 把 `portrait-photo-culling` 导出的报告或目录交给修图 Skill。可以先看数量再选，也可以直接指定范围。
@@ -88,6 +104,7 @@ Codex 导出预览、逐张看图并生成方案。确认创建代表照后，�
 | `lightroom-manifest.csv`、`previews\` | Lightroom 导出的照片身份、当前显影状态和输入预览 |
 | `manifest.json`、`contact-sheets\index.json` | 每张照片与联系表格子的对应关系 |
 | `ai-edit-plan.json` | Codex 根据实际画面拟定的分组、逐张调整与局部建议 |
+| `style\`、同步批次的 `sync.json` | 本批参考图预览、偏好快照与手调同步记录。参考图不会加入交付名单 |
 | `output\normalized-plan.json` | 已校验的目标值、代表照及限幅记录 |
 | `output\adobe-steps.md`、`output\adobe-steps.json` | 逐张 Lightroom 与 Photoshop 步骤单、供当前 Codex 对话读取的清单 |
 | `output\preview-plan.csv`、`output\apply-plan.csv` | 同一版本的两个 Lightroom 入口，需要放在同一目录 |
@@ -145,7 +162,7 @@ $pythonBin = '.\.venv\Scripts\python.exe'
 | --- | --- |
 | 自动导出提示未收到请求 | 在 Lightroom Classic「文件 → 增效工具管理器」确认 Portrait Batch Edit 已启用，首次安装或更新后重新载入插件或重启 Lightroom。也可用插件菜单 `Export Selected Previews` 导出到新目录，再把目录交给 Codex。 |
 | 打开批量 CSV 后提示先生成代表照 | 在同一目录选择 `preview-plan.csv`，确认创建并查看各组代表照，再打开 `apply-plan.csv`。 |
-| 预览后修改过原片或代表照 | 原片显影已变更时，重新导出预览。若要沿用手调代表照的风格，将调整写回 JSON，运行 `validate` 并重新预览。 |
+| 预览后修改过原片或代表照 | 原片显影已变更时，重新导出预览。手调过代表照时可说「同步这版手调代表照」，在新批次重新打样。 |
 | 批量应用中断 | 修复提示的问题后，重新打开同一份 CSV。插件通过原片和已完成副本的身份记录续做。 |
 | 从 starter 版本升级 | 可重用 v1.0 方案和旧 manifest，运行 `validate` 重新生成一对 CSV。若旧清单缺少显影指纹且原片已有修图，建议重新导出。 |
 

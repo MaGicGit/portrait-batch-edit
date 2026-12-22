@@ -39,7 +39,7 @@ ASSESSMENT = {"missing": "尚未评估 Photoshop 候选", "empty": "已评估，
               "reviewed": "已评估，按下列建议复核"}
 
 
-def _photo_steps(photo, strength):
+def _photo_steps(photo, strength, refs, samples):
     notes = photo.get("notes", "").strip()
     changes = photo["setting_changes"]
     develop = bool(photo["global_settings"])
@@ -66,7 +66,13 @@ def _photo_steps(photo, strength):
                               "仅对通过检查的背景蒙版试调。无法确认选区时转人工，禁止调整全图。"}))
     ps = review_steps(photo.get("photoshop_review", []), strength, ps)
     status = "missing" if "photoshop_review" not in photo else "reviewed" if photo["photoshop_review"] else "empty"
+    match = photo.get("style_match")
+    comparison = {"reason": match["reason"], "references": {
+        key: refs[key]["preview_path"] for key in match["references"]}} if match else None
+    sample = samples.get(photo["style_group"]) if photo["preview"] else None
     return {**{k: photo[k] for k in IDENTITY}, "notes": notes, "photoshop_assessment": status,
+            **({"style_comparison": comparison} if comparison else {}),
+            **({"hand_reference": sample["render_path"]} if sample and sample["changes"] else {}),
             "lightroom": lr, "photoshop": ps}
 
 
@@ -113,7 +119,9 @@ def build_steps(plan: dict) -> dict:
             "develop_revision": plan["develop_revision"], "review_revision": plan["review_revision"],
             "csv_revision": plan.get("legacy_csv_revision", plan["develop_revision"]),
             "global_style_summary": plan.get("global_style_summary", ""), "style_groups": groups,
-            "photos": [_photo_steps(p, plan.get("retouch_strength", "natural")) for p in photos]}
+            "photos": [_photo_steps(p, plan.get("retouch_strength", "natural"),
+                                    plan.get("style_input", {}).get("references", {}),
+                                    plan.get("sync_input", {}).get("samples", {})) for p in photos]}
 
 
 def _text(value):
@@ -180,6 +188,9 @@ def markdown(steps: dict) -> str:
         badge = " · 代表照" if photo["preview"] else ""
         path = html.escape(photo["source_path"], quote=False).replace("\n", "&#10;").replace("\r", "&#13;")
         lines.extend([f"### {i:03d}{badge}　<code>{path}</code>", ""])
+        if decision := photo.get("style_comparison"):
+            labels = "、".join(decision["references"]) or "个人偏好或保留原状"
+            lines.extend([f"风格匹配 · {_text(labels)} · {_text(decision['reason'])}", ""])
         for note in photo["notes"].splitlines()[1:]:
             lines.extend([_text(note), ""])
         lines.extend(["**01　Lightroom Classic**", ""])

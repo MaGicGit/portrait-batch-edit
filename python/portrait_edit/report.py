@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import portrait, skin
-from .adobe_steps import ASSESSMENT, LABELS, build_steps
+from .adobe_steps import ASSESSMENT, LABELS, SLIDERS, build_steps
 
 _ICONS = {
     "flag": "M5 21V4q3-2 7 0t7 0v10q-3 2-7 0t-7 0",
@@ -29,7 +29,7 @@ def _escape(value):
     return html.escape(str(value))
 
 
-def _thumbnail(photo: dict, *, caption: bool = False) -> str:
+def _thumbnail(photo: dict, *, caption: bool = False, label: str = "输入预览") -> str:
     preview = photo.get("preview_path")
     if not preview or not Path(preview).is_file():
         message = f'<span class="frame missing">{_icon("photos")}未找到输入预览</span>'
@@ -38,8 +38,8 @@ def _thumbnail(photo: dict, *, caption: bool = False) -> str:
         return message
     url = _escape(Path(preview).resolve().as_uri())
     name = _escape(Path(photo["source_path"]).name)
-    image = (f'<a class="frame" href="{url}" title="放大查看输入预览">'
-             f'<img src="{url}" loading="lazy" alt="{name} 的输入预览"></a>')
+    image = (f'<a class="frame" href="{url}" title="放大查看{_escape(label)}">'
+             f'<img src="{url}" loading="lazy" alt="{name} 的{_escape(label)}"></a>')
     if caption:
         image += f'<figcaption>输入预览<a href="{url}">{_icon("expand")}打开大图</a></figcaption>'
     return image
@@ -92,6 +92,75 @@ def _number(value, signed=False):
     if value is None:
         return "未记录"
     return format(value, "+.10g" if signed and value != 0 else ".10g")
+
+
+def _style_summary(plan):
+    inputs = plan.get("style_input")
+    if not inputs:
+        return ""
+    parts = ['<section class="wrap style-board"><h2>风格依据</h2>']
+    memory = inputs["memory"]
+    if memory:
+        parts.append(f'<h4>个人偏好 · {_escape(memory["profile"])} · {memory["count"]} 条</h4>')
+        parts.extend(f'<p>{_escape(note)}</p>' for note in memory["notes"])
+        deltas = "　".join(f'{_escape(SLIDERS.get(k, k))} {_number(v, True)}'
+                          for k, v in sorted(memory["deltas"].items()))
+        if deltas:
+            parts.append(f'<small>已认可变化量的中位数　{deltas}</small>')
+    if inputs["references"]:
+        parts.append('<div class="style-images">')
+        for key, ref in inputs["references"].items():
+            caption = _escape(plan["style"]["observations"][key])
+            tone = ref["tone"]
+            luma = " / ".join(map(str, tone["luma_p10_p50_p90"]))
+            parts.append(f'<figure id="style-{_escape(key)}">{_thumbnail(ref, label="参考图")}'
+                         f'<figcaption><b>参考图 {_escape(key)}</b> · {caption}</figcaption>'
+                         f'<small>全图亮度 P10 / 50 / 90　{_escape(luma)}<br>'
+                         f'饱和度中位数　{_escape(tone["saturation_p50"])} / 255</small><br>'
+                         f'<small>{_escape(ref["source_path"])}</small></figure>')
+        parts.append("</div>")
+    return "".join(parts) + "</section>"
+
+
+def _sync_summary(plan):
+    samples = plan.get("sync_input", {}).get("samples", {})
+    parts = []
+    for group, sample in samples.items():
+        if not sample["changes"]:
+            continue
+        parts.append(f'<h4>{_escape(group)} · {_escape(sample["source_path"])}</h4><div class="style-images">')
+        for key, label in (("before_path", "原版打样"), ("render_path", "手调后的代表照")):
+            if sample.get(key):
+                image = _thumbnail({"source_path": sample["source_path"], "preview_path": sample[key]}, label=label)
+                parts.append(f'<figure>{image}<figcaption>{label}</figcaption></figure>')
+        parts.append("</div>")
+    if not parts:
+        return ""
+    return ('<section class="wrap style-board"><h2>手调前后对照</h2>'
+            '<p>下方展示原副本的手调效果。新方案仅同步支持的全局滑块，需重新打样检查。</p>'
+            + "".join(parts) + "</section>")
+
+
+def _style_detail(photo):
+    parts = []
+    if decision := photo.get("style_match"):
+        refs = "、".join(f'<a href="#style-{_escape(k)}">{_escape(k)}</a>' for k in decision["references"])
+        weight = decision["memory_weight"]
+        parts.append(f'<h4>风格匹配　{refs}</h4><p>{_escape(decision["reason"])}</p>')
+        if weight:
+            parts.append(f'<small>偏好变化采用比例 {weight:.0%}</small>')
+        for key, change in photo.get("style_trace", {}).items():
+            if not change["delta"]:
+                continue
+            origin = "看图调整" if change["origin"] == "visual" else "个人偏好"
+            parts.append(f'<p><small>{origin} · {_escape(SLIDERS.get(key, key))}　'
+                         f'基础 {_number(change["base"])}　增量 {_number(change["delta"], True)}</small></p>')
+    if sync := photo.get("manual_sync"):
+        parts.append(f'<h4>手调代表照同步</h4><small>{_escape(sync["representative"])}</small>')
+        for key, edit in sync["changes"].items():
+            parts.append(f'<p>{_escape(SLIDERS.get(key, key))} · 代表照手调 {_number(edit["hand"])}'
+                         f'　此片 {_number(edit["previous"])} → {_number(edit["target"])}</p>')
+    return "".join(parts)
 
 
 def _settings_table(photo):
@@ -258,6 +327,7 @@ def _photo_detail(index: int, photo: dict, group_anchor: str, steps) -> str:
 <small class="path">{_escape(source)}</small>
 {_culling_label(photo)}
 {_photo_notes(photo.get("notes", ""))}
+{_style_detail(photo)}
 <h4>全局显影目标值</h4>
 {_settings_table(photo)}
 <h4>局部精修建议{manual}</h4>
@@ -368,6 +438,8 @@ def write_report(plan_path: str | Path, output_path: str | Path, *, published_di
 <body>
 {_header(plan, groups, bool(retouch), downloads)}
 <main>
+{_style_summary(plan)}
+{_sync_summary(plan)}
 {sections}
 {retouch}
 {warnings}

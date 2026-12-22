@@ -140,6 +140,15 @@
   ],
   "properties": {
     "example_only": { "type": "boolean" },
+    "sync_key": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "style": {
+      "type": "object", "additionalProperties": false,
+      "required": ["input_key", "observations"],
+      "properties": {
+        "input_key": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "observations": { "type": "object", "additionalProperties": { "$ref": "#/$defs/reviewText" } }
+      }
+    },
     "retouch_strength": { "enum": ["natural", "refined", "commercial"], "default": "natural" },
     "schema_version": {
       "const": "1.0"
@@ -216,6 +225,36 @@
             "type": "object",
             "additionalProperties": {
               "type": "number"
+            }
+          },
+          "style_match": {
+            "type": "object", "additionalProperties": false,
+            "required": ["references", "reason", "delta", "memory_weight"],
+            "properties": {
+              "references": { "type": "array", "uniqueItems": true,
+                              "items": { "type": "string", "pattern": "^R[1-9][0-9]*$" } },
+              "reason": { "$ref": "#/$defs/reviewText" },
+              "delta": { "type": "object", "additionalProperties": { "type": "number" } },
+              "memory_weight": { "type": "number", "minimum": 0, "maximum": 1 }
+            }
+          },
+          "manual_sync": {
+            "type": "object", "additionalProperties": false,
+            "required": ["representative", "changes"],
+            "properties": {
+              "representative": { "$ref": "#/$defs/reviewText" },
+              "changes": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object", "additionalProperties": false,
+                  "required": ["previous", "hand", "target"],
+                  "properties": {
+                    "previous": { "type": "number" },
+                    "hand": { "type": "number" },
+                    "target": { "type": "number" }
+                  }
+                }
+              }
             }
           },
           "local_adjustments": {

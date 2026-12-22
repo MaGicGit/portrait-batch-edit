@@ -25,6 +25,32 @@ function Develop.stamp(settings)
     return Develop.digest(encode(settings))
 end
 
+-- Keep the actual rounded readback, including sliders inherited from the master.
+-- Crop, profile, mask and other unsupported values never leave Lightroom.
+function Develop.snapshot(settings)
+    local fields, other = {}, {}
+    for key, value in pairs(settings) do
+        if Develop.bounds[key] then
+            if type(value) == "number" then
+                fields[#fields + 1] = key .. "=" .. string.format("%.17g", value)
+            end
+        elseif key ~= "WhiteBalance" then
+            other[key] = value
+        end
+    end
+    table.sort(fields)
+    return Develop.stamp(other) .. "|" .. table.concat(fields, "|")
+end
+
+function Develop.readSnapshot(snapshot)
+    local values = {}
+    for key, value in snapshot:gmatch("|(%w+)=([^|]+)") do
+        assert(Develop.bounds[key] and not values[key], "代表照基线无效")
+        values[key] = assert(tonumber(value), "代表照滑块读数无效")
+    end
+    return values, snapshot:match("^[^|]+")
+end
+
 function Develop.settings(row)
     local result = {}
     for key, bounds in pairs(Develop.bounds) do

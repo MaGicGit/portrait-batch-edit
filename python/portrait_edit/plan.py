@@ -11,6 +11,7 @@ from pathlib import Path, PureWindowsPath
 
 from jsonschema import Draft202012Validator
 
+from . import style
 from .adobe_steps import build_steps, write_steps
 from .formats import digest as _digest, load_json, path_key as _norm_path
 from .report import write_report
@@ -64,10 +65,19 @@ def _review_settings(source, requested, warnings):
     return safe, changes
 
 
-def _normalize(manifest, plan):
+def _normalize(manifest, plan, *, job=None):
     error = next(SCHEMA.iter_errors(plan), None)
     if error:
         raise ValueError(f"{error.json_path}: {error.message}")
+    inputs = style.load_inputs(job, manifest, plan)
+    if "style_input" in plan or "sync_input" in plan or any("style_trace" in item for item in plan["photos"]):
+        raise ValueError("请用原始 ai-edit-plan.json，不能将已计算风格的方案再次作为输入")
+    receipt = {}
+    if "sync_key" in plan:
+        receipt = load_json(job / "sync.json")
+        if (receipt.get("schema_version") != "style-sync/1" or _digest(receipt) != plan["sync_key"]
+                or receipt.get("manifest_digest") != _digest(manifest)):
+            raise ValueError("手调记录与同步批次不符，请核对 sync.json 和方案")
     groups = [g["id"] for g in plan["style_groups"]]
     if len(groups) != len(set(groups)):
         raise ValueError("Duplicate style group ID")
@@ -88,7 +98,7 @@ def _normalize(manifest, plan):
                 raise ValueError(f"同一预览对应两张原片：{preview_sources[preview_key]} / {photo['source_path']}")
             preview_sources[preview_key] = photo["source_path"]
 
-    normalized, warnings = [], []
+    normalized, warnings = [], list(receipt.get("warnings", []))
     for item in plan["photos"]:
         path = item["source_path"]
         match = known.pop(_norm_path(path), None)
@@ -106,7 +116,12 @@ def _normalize(manifest, plan):
             raise ValueError(f"{path}: 方案 UUID 与清单不匹配")
         if item["style_group"] not in groups:
             raise ValueError(f"Unknown group for {path}: {item['style_group']}")
-        safe, changes = _review_settings(source, item["global_settings"], warnings)
+        requested = item["global_settings"]
+        if inputs:
+            base, _ = _review_settings(source, requested, [])
+            requested, trace = style.match(inputs, source, item, base, BOUNDS, warnings)
+            item = {**item, "style_trace": trace}
+        safe, changes = _review_settings(source, requested, warnings)
         normalized.append({**item, "source_path": source["source_path"],
                            "preview_path": source["preview_path"], "global_settings": safe,
                            "setting_changes": changes, "captured_at": source.get("captured_at"),
@@ -131,12 +146,18 @@ def _normalize(manifest, plan):
         raise ValueError("Every declared group needs at least one photo")
     for item in normalized:
         item["preview"] = item is reps[item["style_group"]][1]
+        if item["preview"] and receipt:
+            sample = receipt["samples"].get(item["style_group"])
+            if sample and (item["uuid"] != sample["uuid"] or item["source_path"] != sample["source_path"]):
+                raise ValueError("同步记录与代表照身份不符，请核对风格组和原片")
     # Preserve older validated jobs byte-for-byte when they have no skin recipes.
     if "retouch_strength" not in plan and any(
             r.get("photoshop_action", {}).get("action") in ("skin_retouch", "portrait_detail", "clone_region")
             for p in normalized for r in p.get("photoshop_review", [])):
         plan = {**plan, "retouch_strength": "natural"}
     return {**{k: v for k, v in plan.items() if k not in ("develop_revision", "review_revision", "legacy_csv_revision", "selection")},
+            **({"style_input": inputs} if inputs else {}),
+            **({"sync_input": receipt} if receipt else {}),
             **({"selection": manifest["selection"]} if "selection" in manifest else {}),
             "photos": normalized, "warnings": warnings}
 
@@ -238,7 +259,7 @@ def _prepare(manifest_path, plan_path):
         original = manifest.get("source_manifest")
         if not original or read_lightroom_manifest(Path(original)) != manifest:
             raise ValueError("批次清单与按星级导出的原片不一致，请重新核对导出清单")
-    plan = _normalize(manifest, load_json(plan_path))
+    plan = _normalize(manifest, load_json(plan_path), job=Path(manifest_path).resolve().parent)
     rows = sorted((_application_row(photo) for photo in plan["photos"]), key=lambda row: row["source_path"])
     # Older manifests may supply slider baselines without a Lightroom Develop fingerprint.
     baselines = {p["source_path"]: p["current_settings"] for p in manifest["photos"]

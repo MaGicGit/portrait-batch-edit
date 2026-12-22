@@ -12,11 +12,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PIL import Image
-from portrait_edit import automatic
+from portrait_edit import automatic, memory, style, style_sync
 from portrait_edit import photoshop_run
 from portrait_edit.layers import LayerIssue
 from portrait_edit.adobe_run import _render, _load_phase, execute
 from portrait_edit.cli import main
+from portrait_edit.formats import load_json
 from portrait_edit.lightroom_export import export_lightroom
 from portrait_edit.plan import BOUNDS, CSV_FIELDS, validate_and_export, verified_steps
 from portrait_edit.ratings import inspect_ratings, select_ratings
@@ -988,6 +989,157 @@ class LightroomWorkflow(unittest.TestCase):
         self.g.settings(1, True).Texture = 7
         self.assertIn("手动修改", self.apply("apply"))
         self.assertEqual(self.counts(), [1, 0, 1])
+
+    def test_hand_sync_new_job_independent_approvals_and_profile(self):
+        ref = Path(self.manifest["photos"][2]["preview_path"])
+        prepared = style.prepare(self.job, reference=[ref])
+        self.plan["style"] = {"input_key": prepared["input_key"], "observations": {"R1": "自然的肌理"}}
+        for photo in self.plan["photos"]:
+            photo["style_match"] = {"references": ["R1"], "reason": "保留明暗", "memory_weight": 0,
+                                    "delta": {"Texture": 2}}
+        self.compile_plan()
+        old_plan = (self.job / "ai-edit-plan.json").read_bytes()
+        preview = self.auto_cli("preview", "--job", self.job, "--confirmed")
+        self.assertIn("参考图 R1", Path(preview["comparison"]).read_text("utf-8"))
+        self.g.settings(1, True).Texture = 9
+        self.g.settings(1, True).Exposure2012 = -.15
+        self.g.settings(1, True).CropTop = .05
+        self.assertIn("手动修改", self.apply("apply"))
+        self.lua.execute('c=import("LrApplication").activeCatalog(); c:setSelectedPhotos(c:findPhotoByUuid("id-2"), {})')
+        result = self.with_plugin(style_sync.sync, self.job, run=preview["run"], strength=.5)
+        self.assertEqual(result["status"], "needs_visual_review")
+        self.assertEqual(result["changed_photos"], 2)
+        self.assertEqual(self.lua.eval("c:getTargetPhoto().uuid"), "id-2")
+        self.assertEqual(self.counts(), [1, 0, 1])
+        self.assertEqual((self.job / "ai-edit-plan.json").read_bytes(), old_plan)
+        self.assertEqual(self.g.settings(1, True).Exposure2012, -.15)
+        self.assertEqual(self.g.settings(1, False).Exposure2012, .2)
+        self.assertIn("裁切", " ".join(result["warnings"]))
+        self.assertEqual(result["samples"]["A"]["changes"]["Texture"]["before"], 5)
+        self.assertEqual(result["samples"]["B"]["changes"], {})
+        self.assertTrue(Path(result["samples"]["A"]["before_path"]).is_file())
+        new = Path(result["job"])
+        plan = json.loads((new / "output/normalized-plan.json").read_bytes())
+        a, b, c = (p["global_settings"] for p in plan["photos"])
+        self.assertEqual(a, {"Exposure2012": -.15, "Texture": 9})
+        self.assertEqual(b, {"Exposure2012": .25833333, "Texture": 7})
+        self.assertEqual(c, {"Exposure2012": 2 / 3, "Texture": 5})
+        self.assertIn("手调代表照同步", Path(result["report"]).read_text("utf-8"))
+        self.assertIn("手调前后对照", Path(result["report"]).read_text("utf-8"))
+        self.assertEqual(self.with_plugin(automatic.preview, new)["status"], "awaiting_preview_confirmation")
+        with self.assertRaisesRegex(ValueError, "显影版本"):
+            _load_phase(self.job / "runs" / preview["run"], "preview", *verified_steps(new))
+        self.g.chosenPath = str(new / "output/apply-plan.csv")
+        self.execute("ApplyPlan")
+        self.assertIn("代表照", self.g.lastError)
+        self.assertEqual(self.counts(), [1, 0, 1])
+        updated = self.with_plugin(automatic.preview, new, confirmed=True)
+        self.assertIn("手调代表照", Path(updated["comparison"]).read_text("utf-8"))
+        self.assertEqual(self.counts(), [2, 0, 2])
+        with self.assertRaisesRegex(ValueError, "认可"):
+            self.with_plugin(automatic.finish, new, updated["run"])
+        delivered = self.with_plugin(automatic.finish, new, updated["run"], reviewed=True)
+        self.assertEqual(delivered["photo_count"], 3)
+        self.assertEqual(self.g.settings(2, True).Texture, 7)
+        self.assertEqual(self.g.settings(1, True).Texture, 9)
+        with patch.object(Path, "home", return_value=Path(self.g.requestHome)):
+            self.assertEqual(memory.profiles()["profiles"], {})
+            memory.remember(profile="棚拍", job=new, group="A", slider=["Texture"], confirmed=True)
+            self.assertEqual(memory.profiles(profile="棚拍")["deltas"], {"Texture": 4})
+
+    def test_auto_styles_cannot_skip_matching_and_uses_frozen_input_on_sync(self):
+        self.rating_scope("all")
+        report = self.job / "results.json"
+        reference = self.manifest["photos"][2]["preview_path"]
+        self.with_plugin(memory.remember, profile="自然", note="保留肌理", confirmed=True)
+        start = self.auto_cli("start", "--input", report, "--stars", "5", "--reference", reference,
+                              "--preferences", "自然", "--format", "WEBP", "--quality", "80")
+        job = Path(start["job"])
+        self.assertEqual(start["style"]["memory"]["notes"], ["保留肌理"])
+        items = load_json(job / "manifest.json")["photos"]
+        self.plan["photos"] = [dict(source_path=p["source_path"], preview_path=p["preview_path"],
+                                    style_group="A", global_settings={}) for p in items]
+        self.plan["style_groups"] = self.plan["style_groups"][:1]
+        plan = Path(start["plan"])
+        plan.write_text(json.dumps(self.plan), "utf-8")
+        with self.assertRaisesRegex(ValueError, "风格匹配"):
+            self.with_plugin(automatic.preview, job, confirmed=True)
+        self.assertEqual(self.counts(), [0, 0, 0])
+        self.plan["style"] = {"input_key": start["style"]["input_key"], "observations": {"R1": "柔和"}}
+        for p in self.plan["photos"]:
+            p["style_match"] = dict(references=["R1"], reason="按光位保留纹理", memory_weight=0, delta={})
+        plan.write_text(json.dumps(self.plan), "utf-8")
+        preview = self.auto_cli("preview", "--job", job, "--confirmed")
+        self.g.settings(1, True).Texture = 6
+        result = self.with_plugin(style_sync.sync, job, run=preview["run"])
+        self.with_plugin(memory.forget, profile="自然", reset=True, confirmed=True)
+        check = self.auto_cli("preview", "--job", result["job"])
+        self.assertEqual(check["output"]["format"], "webp")
+        self.assertEqual(check["output"]["quality"], 80)
+        self.assertIn("保留肌理", Path(check["plan_report"]).read_text("utf-8"))
+        self.assertEqual(self.counts(), [1, 0, 0])
+
+    def test_sync_read_only_incomplete_missing_changed_master_and_render(self):
+        with self.assertRaisesRegex(RuntimeError, "先打样"):
+            self.with_plugin(style_sync.sync, self.job)
+        self.assertEqual(self.counts(), [0, 0, 0])
+        self.assertFalse(self.apply("preview"))
+        self.assertEqual(self.with_plugin(style_sync.sync, self.job)["status"], "no_supported_changes")
+        self.g.settings(2, False).Texture = 5
+        with self.assertRaisesRegex(RuntimeError, "原片显影"):
+            self.with_plugin(style_sync.sync, self.job)
+        self.g.settings(2, False).Texture = 3
+        self.g.changeOnRender = True
+        with self.assertRaisesRegex(RuntimeError, "照片发生变化"):
+            self.with_plugin(style_sync.sync, self.job)
+        self.assertEqual(self.counts(), [1, 0, 1])
+
+    def test_sync_rejects_corrupt_receipt_and_zero_strength_preserves_peers(self):
+        self.assertFalse(self.apply("preview"))
+        self.g.settings(1, True).Exposure2012 = .7
+        result = self.with_plugin(style_sync.sync, self.job, strength=0)
+        self.assertEqual(result["changed_photos"], 1)
+        self.assertEqual(load_json(result["plan"])["photos"][1], self.plan["photos"][1])
+        receipt = Path(result["job"]) / "sync.json"
+        data = load_json(receipt)
+        data["samples"]["A"]["changes"]["Exposure2012"]["before"] = .1
+        receipt.write_text(json.dumps(data), "utf-8")
+        with self.assertRaisesRegex(ValueError, "手调记录"):
+            self.with_plugin(automatic.preview, result["job"], confirmed=True)
+        self.assertEqual(self.counts(), [1, 0, 1])
+
+    def test_sync_does_not_trust_a_reassigned_copy(self):
+        preview = self.auto_cli("preview", "--job", self.job, "--confirmed")
+        self.lua.execute('''
+            local catalog = import("LrApplication").activeCatalog()
+            catalog:findPhotoByUuid("id-100").master = catalog:findPhotoByUuid("id-2")
+        ''')
+        with self.assertRaisesRegex(RuntimeError, "找不到本版代表照"):
+            self.with_plugin(style_sync.sync, self.job, run=preview["run"])
+        self.assertEqual(self.counts(), [1, 0, 1])
+
+    def test_hand_sync_legacy_baseline_filters_and_caps(self):
+        self.assertFalse(self.apply("preview"))
+        self.lua.execute('''
+            local catalog = import("LrApplication").activeCatalog()
+            local original = catalog.getPropertyForPlugin
+            function catalog:getPropertyForPlugin(plugin, key)
+                if key:match("_baseline$") then return nil end
+                return original(self, plugin, key)
+            end
+        ''')
+        self.g.settings(1, True).Texture = 6
+        self.g.settings(1, True).Exposure2012 = 1.5
+        self.g.settings(3, True).Exposure2012 = .67
+        result = self.with_plugin(style_sync.sync, self.job, group=["A"], slider=["Exposure2012"])
+        self.assertEqual(result["samples"]["A"]["basis"], "estimated")
+        self.assertNotIn("B", result["samples"])
+        photos = json.loads(Path(result["plan"]).read_bytes())["photos"]
+        self.assertEqual(photos[0]["global_settings"], {"Exposure2012": 1})
+        self.assertAlmostEqual(photos[1]["global_settings"]["Exposure2012"], 1 / 3 + .5)
+        self.assertIn("估算", " ".join(result["warnings"]))
+        self.assertEqual(self.with_plugin(style_sync.sync, self.job, group=["B"])["status"],
+                         "no_supported_changes")
 
     def test_notes_preserve_a_pre_upgrade_preview_and_a_new_target_requires_approval(self):
         out = self.job / "output"

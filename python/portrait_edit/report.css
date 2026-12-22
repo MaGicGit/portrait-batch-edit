@@ -54,6 +54,17 @@ summary { color: var(--iris); cursor: pointer; }
 .culling { display: block; color: var(--iris); font-weight: 550; }
 .steps { margin: 1.4rem 0; padding: 1rem; background: var(--mount); }
 .steps p { margin-top: .7rem; }
+.style-board { border-top: 1px solid var(--line); padding-block: 1.6rem; }
+.style-board h4 { margin-top: 1rem; }
+.style-images {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
+  gap: 1.25rem;
+  margin-top: 1.25rem;
+}
+.style-images .frame { aspect-ratio: 4 / 3; }
+.style-images figcaption { margin-top: .6rem; }
+.style-images figure:target { outline: 2px solid var(--iris); outline-offset: .35rem; }
 
 /* Contact sheet. Keep the full input frame visible in every view. */
 .contact { background: var(--mount); padding-block: clamp(1.75rem, 3.4vw, 3.25rem); }

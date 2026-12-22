@@ -6,7 +6,7 @@ import json
 import os
 import sys
 
-from . import adobe_run, automatic, photoshop_run
+from . import adobe_run, automatic, memory, photoshop_run, style, style_sync
 from .contact_sheets import make_contact_sheets
 from .delivery import ALIASES, EXTENSIONS
 from .lightroom_export import export_lightroom
@@ -32,6 +32,45 @@ def _output_options(parser, *, default=None):
     parser.add_argument("--destination", help="成片父目录，每次新建 export-编号/photos，默认在批次的 final 下")
 
 
+def _style_options(parser):
+    parser.add_argument("--reference", action="append", default=[], help="参考图或图片目录，可多次指定")
+    parser.add_argument("--preferences", help="本机个人偏好档案名称")
+
+
+def _style_commands(sub):
+    command = sub.add_parser("style", help="参考图、个人偏好和 Lightroom 手调同步")
+    stages = command.add_subparsers(required=True)
+    prepare = stages.add_parser("prepare", help="冻结参考图和偏好供当前对话逐张看图")
+    prepare.set_defaults(handler=style.prepare)
+    prepare.add_argument("--job", required=True)
+    _style_options(prepare)
+    sync = stages.add_parser("sync", help="只读获取代表照改动，保留原批次并另建待打样方案")
+    sync.set_defaults(handler=style_sync.sync)
+    sync.add_argument("--job", required=True)
+    sync.add_argument("--run", help="核对自动打样的代表照身份，手动菜单打样时省略")
+    sync.add_argument("--group", action="append", default=[], help="仅同步指定风格组，可重复")
+    sync.add_argument("--slider", action="append", default=[], help="仅同步指定滑块，可重复")
+    sync.add_argument("--strength", type=float, default=1, help="同组其他照片采用的变化比例，0～1")
+    profiles = stages.add_parser("profiles", help="列出本机档案或浏览某一档案")
+    profiles.set_defaults(handler=memory.profiles)
+    profiles.add_argument("--profile", help="查看该档案的全部偏好记录和汇总")
+    save = stages.add_parser("remember", help="记录用户明确认可的文字偏好或代表照变化")
+    save.set_defaults(handler=memory.remember)
+    save.add_argument("--note", default="", help="文字偏好")
+    save.add_argument("--replace", help="待修改记录的完整 ID，只改文字时保留该记录的滑块")
+    save.add_argument("--job", help="已审并获认可的匹配或同步批次")
+    save.add_argument("--group", help="已审代表照的风格组 ID")
+    save.add_argument("--slider", action="append", default=[], help="只记住这些滑块，可重复")
+    forget = stages.add_parser("forget", help="移除一条记录或重置单个偏好档案")
+    forget.set_defaults(handler=memory.forget)
+    scope = forget.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--entry", help="profiles 中的完整记录 ID")
+    scope.add_argument("--reset", action="store_true", help="清空此档案")
+    for stage in (save, forget):
+        stage.add_argument("--profile", required=True, help="偏好档案名称")
+        stage.add_argument("--confirmed", action="store_true", help="用户已明确同意本次记忆变更")
+
+
 def _auto_commands(sub):
     auto = sub.add_parser("auto", help="从选片报告自动准备、打样、审片后批量出片")
     stages = auto.add_subparsers(required=True)
@@ -43,6 +82,7 @@ def _auto_commands(sub):
     start.add_argument("--snapshot", help="核对之前展示的 inspect-ratings 快照")
     start.add_argument("--skip", nargs=2, action="append", default=[], metavar=("ID", "REASON"))
     start.add_argument("--workdir", help="新的或空的工作目录")
+    _style_options(start)
     _output_options(start, default="jpeg")
 
     preview = stages.add_parser("preview", help="校验当前对话生成的方案，用户确认后创建代表照")
@@ -88,6 +128,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="portrait-edit", description="Codex + Lightroom Classic portrait editing utilities")
     sub = parser.add_subparsers(dest="command", required=True)
     _auto_commands(sub)
+    _style_commands(sub)
 
     p_scan = sub.add_parser("scan", help="Scan a folder of rendered images and RAW filenames")
     p_scan.add_argument("--input", required=True)
@@ -138,12 +179,13 @@ def main() -> None:
     adobe.add_argument("--reason", choices=adobe_run.REASONS)
 
     args = parser.parse_args()
-    if args.command == "auto":
+    if args.command in ("auto", "style"):
         try:
             options = {k: v for k, v in vars(args).items() if k not in ("command", "handler")}
             data = args.handler(**options)
         except (OSError, ValueError, RuntimeError, KeyError, TypeError, csv.Error) as exc:
-            parser.exit(1, f"自动出片未完成\n{exc}\n")
+            label = "自动出片" if args.command == "auto" else "风格处理"
+            parser.exit(1, f"{label}未完成\n{exc}\n")
         print(json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False))
     elif args.command == "adobe":
         try:

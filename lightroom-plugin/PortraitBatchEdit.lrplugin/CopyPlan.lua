@@ -82,7 +82,7 @@ local function completedCopy(catalog, item, requirePreviewStamp)
     if matches(copy, item.source) then
         if requirePreviewStamp then
             assert(Develop.stamp(copy:getDevelopSettings()) == catalog:getPropertyForPlugin(_PLUGIN, item.key .. "_stamp"),
-                   "代表照在预览后被手动修改。请将改动写入方案，重新生成预览 " .. item.row.source_path)
+                   "代表照在预览后被手动修改。可用 style sync 读取改动并重新生成预览 " .. item.row.source_path)
         end
         return copy
     end
@@ -124,6 +124,9 @@ local function applyOne(catalog, item, name)
     catalog:withWriteAccessDo("记录已完成的虚拟副本", function()
         catalog:setPropertyForPlugin(_PLUGIN, item.key, assert(copy:getRawMetadata("uuid")))
         catalog:setPropertyForPlugin(_PLUGIN, item.key .. "_stamp", stamp)
+        if row.representative == "1" then
+            catalog:setPropertyForPlugin(_PLUGIN, item.key .. "_baseline", Develop.snapshot(applied))
+        end
     end)
     return true
 end
@@ -139,6 +142,8 @@ return function(context, path, request)
     local catalog = LrApplication.activeCatalog()
     local catalogId = Develop.digest(catalog:getPath())
     local name = "AI Retouch " .. digest
+    local sync = request and request.phase == "sync"
+    assert(not sync or preview, "只能同步代表照")
     local work, seen, existing, targets = {}, {}, 0, {}
     for _, row in ipairs(rows) do
         assert(row.catalog_id == "" or row.catalog_id == catalogId, "请打开导出该批次时使用的 Lightroom 目录")
@@ -147,7 +152,27 @@ return function(context, path, request)
         assert(not seen[id], "计划重复引用同一原片 " .. row.source_path)
         seen[id] = true
         local item = {source = source, row = row, key = "copy_" .. digest .. "_" .. tostring(id)}
-        local done = completedCopy(catalog, item, row.representative == "1")
+        local done = completedCopy(catalog, item, not sync and row.representative == "1")
+        if sync and row.representative == "1" then
+            item.copy = assert(done, "找不到本版代表照，请先打样 " .. row.source_path)
+            item.originalStamp = assert(catalog:getPropertyForPlugin(_PLUGIN, item.key .. "_stamp"),
+                                        "缺少代表照初始指纹")
+            local current = done:getDevelopSettings()
+            item.stamp = Develop.stamp(current)
+            item.after, item.other = Develop.readSnapshot(Develop.snapshot(current))
+            local baseline = catalog:getPropertyForPlugin(_PLUGIN, item.key .. "_baseline")
+            if baseline then
+                local initial
+                item.before, initial = Develop.readSnapshot(baseline)
+                item.basis = "readback"
+                item.unsupported = initial ~= item.other and "yes" or "no"
+            else
+                -- v0.5 and earlier did not store rounded slider values.
+                item.before = source:getDevelopSettings()
+                for key, value in pairs(row.settings) do item.before[key] = value end
+                item.basis, item.unsupported = "estimated", "unknown"
+            end
+        end
         if not preview and row.representative == "1" then
             assert(done, "请先打开同目录的 preview-plan.csv，生成并检查本版每组代表照")
             if request then
@@ -162,6 +187,8 @@ return function(context, path, request)
             if done then existing = existing + 1 else work[#work + 1] = item end
         end
     end
+    -- Read-only. In particular never resume an incomplete preview or change the selection.
+    if sync then return targets end
     if #work == 0 and not request then
         LrDialogs.message("本版副本已就绪", "已存在 " .. existing .. " 张\n副本名称 " .. name, "info")
         return

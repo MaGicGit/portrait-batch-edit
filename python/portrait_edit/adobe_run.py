@@ -361,6 +361,11 @@ def _comparison(run, steps, renders, queue, *, desktop=None):
                      f'<p>{escape(p["source_path"])}</p><div>')
         captions = [("输入预览", p["preview_path"]), ("Lightroom 显影", r["render_path"])]
         notes = []
+        if "hand_reference" in p:
+            captions.insert(1, ("手调代表照", p["hand_reference"]))
+        if comparison := p.get("style_comparison"):
+            notes.append("风格匹配 · " + comparison["reason"])
+            captions[:0] = [("参考图 " + escape(k), v) for k, v in comparison["references"].items()]
         if desktop is not None:
             item = desktop[p["uuid"]]
             notes.append(item["label"])
