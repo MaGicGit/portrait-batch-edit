@@ -18,6 +18,35 @@
         "radius": { "type": "number", "minimum": 0.0005, "maximum": 0.01 }
       }
     },
+    "correction": {
+      "type": "integer", "minimum": -3, "maximum": 3, "not": { "const": 0 }
+    },
+    "skinRetouch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "area", "polygon", "adjustments"],
+      "properties": {
+        "action": { "const": "skin_retouch" },
+        "area": { "enum": ["cheek", "forehead", "nose", "chin", "under_eye", "smile_line", "neck", "shoulder", "arm"] },
+        "polygon": {
+          "type": "array", "minItems": 3, "maxItems": 12, "uniqueItems": true,
+          "items": { "$ref": "#/$defs/point" }
+        },
+        "adjustments": {
+          "type": "object", "minProperties": 1, "additionalProperties": false,
+          "properties": {
+            "smooth": { "type": "integer", "minimum": 1, "maximum": 3 },
+            "light": { "$ref": "#/$defs/correction" },
+            "red": { "$ref": "#/$defs/correction" },
+            "warmth": { "$ref": "#/$defs/correction" },
+            "tint": { "$ref": "#/$defs/correction" },
+            "match": { "$ref": "#/$defs/point" }
+          },
+          "if": { "required": ["match"] },
+          "then": { "not": { "anyOf": [{"required": ["red"]}, {"required": ["warmth"]}, {"required": ["tint"]}] } }
+        }
+      }
+    },
     "backgroundTone": {
       "type": "object",
       "additionalProperties": false,
@@ -53,6 +82,7 @@
   ],
   "properties": {
     "example_only": { "type": "boolean" },
+    "retouch_strength": { "enum": ["natural", "refined", "commercial"], "default": "natural" },
     "schema_version": {
       "const": "1.0"
     },
@@ -195,7 +225,9 @@
               "required": ["decision", "location", "observation", "instruction", "stop_when"],
               "properties": {
                 "adobe_action": { "$ref": "#/$defs/blemishes" },
-                "photoshop_action": { "$ref": "#/$defs/clonePatch" },
+                "photoshop_action": {
+                  "oneOf": [{ "$ref": "#/$defs/clonePatch" }, { "$ref": "#/$defs/skinRetouch" }]
+                },
                 "decision": { "enum": ["retouch", "check_original"] },
                 "location": { "$ref": "#/$defs/reviewText" },
                 "observation": { "$ref": "#/$defs/reviewText" },

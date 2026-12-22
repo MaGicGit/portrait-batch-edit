@@ -47,13 +47,13 @@ def _auto_commands(sub):
     preview.set_defaults(handler=automatic.preview)
     preview.add_argument("--job", required=True)
     preview.add_argument("--confirmed", action="store_true", help="用户已明确确认创建代表照虚拟副本")
-    preview.add_argument("--photoshop", action="store_true", help="按看图方案在本机 Photoshop 点修代表照")
-    retouch = stages.add_parser("photoshop", help="查看本机点修对照，续做或登记当前对话的逐张检查")
+    preview.add_argument("--photoshop", action="store_true", help="按看图方案在本机 Photoshop 精修代表照")
+    retouch = stages.add_parser("photoshop", help="查看本机精修对照，续做或登记当前对话的逐张检查")
     retouch.set_defaults(handler=photoshop_run.execute)
     retouch.add_argument("--job", required=True)
     retouch.add_argument("--run", required=True)
     operation = retouch.add_mutually_exclusive_group()
-    operation.add_argument("--apply", action="store_true", help="本机执行尚未完成的点修，保留已有结果")
+    operation.add_argument("--apply", action="store_true", help="本机执行尚未完成的精修，保留已有结果")
     operation.add_argument("--accept", nargs="+", default=(), metavar="KEY", help="Codex 已看图通过的 check_key")
     operation.add_argument("--reject", nargs="+", default=(), metavar="KEY", help="保留 Lightroom 效果的 check_key")
     for name, handler, help_text in (("finish", automatic.finish, "审片认可后批量显影并导出成片"),
@@ -65,7 +65,7 @@ def _auto_commands(sub):
         _output_options(stage)
         if name == "finish":
             stage.add_argument("--reviewed", action="store_true", help="用户已看过并明确认可本版代表照，确认批量")
-            stage.add_argument("--photoshop", action="store_true", help="只对方案标记的其余照片进行本机点修")
+            stage.add_argument("--photoshop", action="store_true", help="只对方案标记的其余照片进行本机精修")
         else:
             source = stage.add_mutually_exclusive_group()
             source.add_argument("--include-adobe", action="store_true", help="采用已通过审片的 Adobe 连接器结果")

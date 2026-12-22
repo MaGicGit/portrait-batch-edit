@@ -6,6 +6,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import skin
 from .adobe_steps import ASSESSMENT, LABELS, build_steps
 
 _ICONS = {
@@ -175,7 +176,7 @@ def _local_proposal(local: dict, target_name: str) -> str:
                                    ("停手条件", local.get("stop_when"))))
 
 
-def _photoshop_section(photos: list[dict]) -> str:
+def _photoshop_section(photos: list[dict], strength: str) -> str:
     missing = sum("photoshop_review" not in photo for photo in photos)
     if missing == len(photos):
         return ""
@@ -195,7 +196,10 @@ def _photoshop_section(photos: list[dict]) -> str:
             if "photoshop_action" in review:
                 action = review["photoshop_action"]
                 label = LABELS[action["action"]] + "（拟执行）"
-                fields += (("目标 / 取样", f'{action["target"]} / {action["sample"]}，半径为短边的 {action["radius"]:.2%}'),)
+                if action["action"] == "skin_retouch":
+                    fields += (("局部参数", skin.describe(dict(action, strength=strength))),)
+                else:
+                    fields += (("目标 / 取样", f'{action["target"]} / {action["sample"]}，半径为短边的 {action["radius"]:.2%}'),)
             suggestions.append(_proposal(label, fields))
         cards.append(f'<article>{_thumbnail(photo)}<div>'
                      f'<h3><a href="#photo-{index}">{_escape(Path(source).name)}</a></h3>'
@@ -208,7 +212,7 @@ def _photoshop_section(photos: list[dict]) -> str:
         summary = "<p>本批已评估，暂无 Photoshop 精修建议。</p>"
     planned = sum(any("photoshop_action" in item for item in p.get("photoshop_review", [])) for p in photos)
     if planned:
-        summary += f"<p>其中 {planned} 张计划在本机点修。修后需检查纹理和边界，未通过的照片保留显影图。</p>"
+        summary += f"<p>其中 {planned} 张计划在本机精修。修后需检查肤色、纹理和边界，未通过的照片保留显影图。</p>"
     return (f'<section class="retouch wrap" id="retouch"><h2>Photoshop 精修候选 · {len(cards)} 张</h2>{summary}'
             f'{"".join(cards)}</section>')
 
@@ -223,6 +227,8 @@ def _step_summary(photo):
             parts.append(f'<small>{ASSESSMENT[photo["photoshop_assessment"]]}</small>')
         for step in photo[key]:
             label = LABELS[step["action"]]
+            if step["action"] == "skin_retouch":
+                label += " · " + skin.describe(step)
             if "alternative_to" in step:
                 label += f' · 曝光 {step["options"]["exposure"]:+g}，与 {step["alternative_to"]} 二选一'
             parts.append(f'<p><b>{step["id"]}　{label}</b><br>{_escape(step["instruction"])}</p>')
@@ -335,7 +341,7 @@ def write_report(plan_path: str | Path, output_path: str | Path, *, published_di
         members[photo["style_group"]].append((index, photo))
     sections = "".join(_group_section(i, group, members[group_id], steps)
                        for i, (group_id, group) in enumerate(groups.items(), start=1))
-    retouch = _photoshop_section(plan["photos"])
+    retouch = _photoshop_section(plan["photos"], plan.get("retouch_strength", "natural"))
     warnings = "".join(f"<li>{_escape(w)}</li>" for w in plan.get("warnings", []))
     if warnings:
         warnings = (f'<section id="warnings" class="wrap warnings"><h2>显影限幅与人工复核</h2>'

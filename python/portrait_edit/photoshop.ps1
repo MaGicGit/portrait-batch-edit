@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$FolderUri,
     [Parameter(Mandatory)][int]$Width,
     [Parameter(Mandatory)][int]$Height,
-    [Parameter(Mandatory)][string]$Patches
+    [Parameter(Mandatory)][string]$Patches,
+    [Parameter(Mandatory)][string]$Regions
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,7 +12,7 @@ $ErrorActionPreference = 'Stop'
 try {
     $app = New-Object -ComObject Photoshop.Application
     $scriptPath = Join-Path $PSScriptRoot 'retouch.jsx'
-    $values = [object[]]@($SourceUri, $FolderUri, "$Width", "$Height", $Patches)
+    $values = [object[]]@($SourceUri, $FolderUri, "$Width", "$Height", $Patches, $Regions)
     $response = $app.DoJavaScriptFile($scriptPath, $values, 1)
     if ($response -ne 'retouched') { throw "Unexpected Photoshop response: $response" }
     [Console]::WriteLine('retouched')

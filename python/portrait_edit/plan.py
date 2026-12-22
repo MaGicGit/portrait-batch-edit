@@ -131,6 +131,11 @@ def _normalize(manifest, plan):
         raise ValueError("Every declared group needs at least one photo")
     for item in normalized:
         item["preview"] = item is reps[item["style_group"]][1]
+    # Preserve older validated jobs byte-for-byte when they have no skin recipes.
+    if "retouch_strength" not in plan and any(
+            r.get("photoshop_action", {}).get("action") == "skin_retouch"
+            for p in normalized for r in p.get("photoshop_review", [])):
+        plan = {**plan, "retouch_strength": "natural"}
     return {**{k: v for k, v in plan.items() if k not in ("develop_revision", "review_revision", "legacy_csv_revision", "selection")},
             **({"selection": manifest["selection"]} if "selection" in manifest else {}),
             "photos": normalized, "warnings": warnings}

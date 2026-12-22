@@ -72,6 +72,10 @@ def preview(job, *, confirmed=False, photoshop=False):
         if missing:
             raise ValueError("请逐张看图并补齐 photoshop_review，尚未评估 " + "、".join(missing))
         result["photoshop_planned"] = sum(bool(p["desktop"]) for p in check["photos"])
+        areas = [(p["uuid"], s) for p in check["photos"] for s in p["desktop"] if s["action"] == "skin_retouch"]
+        if areas:
+            result.update(retouch_strength=areas[0][1]["strength"], skin_regions=len(areas),
+                          skin_photos=len({uuid for uuid, _ in areas}))
     if not confirmed:
         return {**result, "status": "awaiting_preview_confirmation"}
     run = adobe_run.execute(job, "preview", confirmed=confirmed)

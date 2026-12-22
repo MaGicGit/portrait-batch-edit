@@ -342,6 +342,57 @@ class WorkflowTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.export()
 
+    def test_skin_is_local_and_strength_is_in_review_but_not_develop(self):
+        files = self.export()
+        unchanged = {name: files[name].read_bytes() for name in ("preview_csv", "apply_csv", "local_adjustments")}
+        action = dict(action="skin_retouch", area="cheek",
+                      polygon=[[0.22, 0.41], [0.28, 0.41], [0.27, 0.46], [0.23, 0.46]],
+                      adjustments=dict(smooth=1, red=-2, warmth=-1, light=1))
+        self.data["photos"][1]["photoshop_review"] = [dict(photoshop_item(), photoshop_action=action)]
+        revisions = set()
+        for level, label in [(None, "自然轻修"), ("refined", "精致人像"), ("commercial", "商业精修")]:
+            if level:
+                self.data["retouch_strength"] = level
+            files = self.export()
+            plan = json.loads(files["normalized_plan"].read_bytes())
+            revisions.add(plan["review_revision"])
+            self.assertEqual(plan["retouch_strength"], level or "natural")
+            steps = json.loads(files["adobe_steps"].read_bytes())
+            step, = steps["photos"][1]["photoshop"]
+            self.assertEqual((step["executor"], step["strength"]), ("photoshop", level or "natural"))
+            self.assertEqual({k: step[k] for k in action}, action)
+            for name in ("report", "adobe_markdown"):
+                text = files[name].read_text("utf-8")
+                for term in (label, "面颊", "保纹理柔肤", "红色 -2", "明暗 +1"):
+                    self.assertIn(term, text)
+            self.assertEqual(unchanged, {name: files[name].read_bytes() for name in unchanged})
+        self.assertEqual(len(revisions), 3)
+
+    def test_skin_rejects_ambiguous_and_unbounded_recipes(self):
+        action = dict(action="skin_retouch", area="forehead", polygon=[[0.2, 0.2], [0.3, 0.2], [0.3, 0.3]],
+                      adjustments=dict(smooth=1))
+        valid = dict(photoshop_item(), photoshop_action=action)
+        cloud = dict(photoshop_item(), adobe_action=dict(action="remove_blemishes", scope="whole_image"))
+        item = self.data["photos"][0]
+        for change in (dict(area="whole_face"), dict(area="under_eye"), dict(strength="commercial"),
+                       dict(polygon=[[0, 0.2], [0.4, 0.2], [0.32, 0.34]]), dict(command="script")):
+            item["photoshop_review"] = [dict(valid, photoshop_action={**action, **change})]
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.export()
+        for settings in ({}, dict(smooth=4), dict(light=0), dict(red=True), dict(light=1.5), dict(tint=-4),
+                         dict(match=[0.28, 0.24]), dict(match=[0.7, 0.3], red=1), dict(blur=2)):
+            item["photoshop_review"] = [dict(valid, photoshop_action=dict(action, adjustments=settings))]
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                self.export()
+        for reviews in ([valid, valid], [valid, cloud], [dict(valid, decision="check_original")]):
+            item["photoshop_review"] = reviews
+            with self.assertRaises(ValueError):
+                self.export()
+        item["photoshop_review"] = [valid]
+        self.data["retouch_strength"] = "unknown"
+        with self.assertRaises(ValueError):
+            self.export()
+
     def test_adobe_steps_include_all_reviews_and_do_not_change_develop(self):
         photos = self.data["photos"]
         previous = self.export()

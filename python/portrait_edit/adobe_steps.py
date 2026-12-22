@@ -8,6 +8,8 @@ import math
 import re
 from pathlib import Path
 
+from . import skin
+
 
 TARGETS = {"facial_skin": "人物 → 面部皮肤", "iris_pupil": "人物 → 虹膜和瞳孔",
            "hair": "人物 → 头发", "background": "选择背景", "subject": "选择主体或羽化画笔"}
@@ -28,14 +30,15 @@ SLIDER_ORDER = {k: i for i, k in enumerate(SLIDERS)}
 LABELS = {"apply_develop": "全局显影 · Lightroom 虚拟副本", "preserve": "保留原状",
           "local_suggestion": "局部蒙版 · 手工建议，未应用", "check_original": "原片 1:1 复核 · 禁止自动修复",
           "retouch": "Photoshop 手工精修", "masked_tone": "Adobe 试调背景 · 需授权",
-          "remove_blemishes": "Adobe 整图祛瑕 · 需单独授权", "clone_patch": "本机 Photoshop · 邻近取样点修"}
+          "remove_blemishes": "Adobe 整图祛瑕 · 需单独授权", "clone_patch": "本机 Photoshop · 邻近取样点修",
+          "skin_retouch": "本机 Photoshop · 皮肤精修"}
 DETAILS = {"location": "位置", "observation": "观察依据", "instruction": "操作", "stop_when": "停手条件"}
 IDENTITY = ("source_path", "preview_path", "catalog_id", "uuid", "develop_stamp", "style_group", "preview")
 ASSESSMENT = {"missing": "尚未评估 Photoshop 候选", "empty": "已评估，无 Photoshop 修补候选",
               "reviewed": "已评估，按下列建议复核"}
 
 
-def _photo_steps(photo):
+def _photo_steps(photo, strength):
     notes = photo.get("notes", "").strip()
     changes = photo["setting_changes"]
     develop = bool(photo["global_settings"])
@@ -64,6 +67,8 @@ def _photo_steps(photo):
         step = {k: item[k] for k in (*DETAILS, "decision")}
         if "photoshop_action" in item:
             step.update(executor="photoshop", **item["photoshop_action"])
+            if step["action"] == "skin_retouch":
+                step["strength"] = strength
         elif "adobe_action" in item:
             step.update(executor="adobe", **item["adobe_action"])
         else:
@@ -72,14 +77,17 @@ def _photo_steps(photo):
     actions = [s["action"] for s in ps if s["executor"] == "adobe"]
     if len(set(actions)) != len(actions):
         raise ValueError(f"{photo['source_path']} · 同一张照片不能重复指定同一 Adobe 自动操作")
-    patches = [s for s in ps if s["executor"] == "photoshop"]
-    if patches:
-        if "remove_blemishes" in actions or len(patches) > 12:
-            raise ValueError("每张最多点修 12 处，不能同时指定整图祛瑕")
-        for step in patches:
-            if (step["target"] == step["sample"] or
-                    not all(math.isfinite(v) for v in (*step["target"], *step["sample"], step["radius"]))):
-                raise ValueError("Photoshop 修补和取样坐标须有效且不同")
+    patches = [s for s in ps if s["action"] == "clone_patch"]
+    regions = [s for s in ps if s["action"] == "skin_retouch"]
+    if (patches or regions) and "remove_blemishes" in actions:
+        raise ValueError("本机精修不能同时指定整图祛瑕")
+    if len(patches) > 12:
+        raise ValueError("每张最多点修 12 处")
+    for step in patches:
+        if (step["target"] == step["sample"] or
+                not all(math.isfinite(v) for v in (*step["target"], *step["sample"], step["radius"]))):
+            raise ValueError("Photoshop 修补和取样坐标须有效且不同")
+    skin.validate_regions(regions)
     for i, step in enumerate(ps, 1):
         step["id"] = f"P{i}"
     status = "missing" if "photoshop_review" not in photo else "reviewed" if photo["photoshop_review"] else "empty"
@@ -96,7 +104,7 @@ def build_steps(plan: dict) -> dict:
             "develop_revision": plan["develop_revision"], "review_revision": plan["review_revision"],
             "csv_revision": plan.get("legacy_csv_revision", plan["develop_revision"]),
             "global_style_summary": plan.get("global_style_summary", ""), "style_groups": groups,
-            "photos": [_photo_steps(p) for p in photos]}
+            "photos": [_photo_steps(p, plan.get("retouch_strength", "natural")) for p in photos]}
 
 
 def _text(value):
@@ -113,6 +121,8 @@ def _step_lines(step):
     label = LABELS[step["action"]]
     if step["action"] == "clone_patch":
         label += f' · 目标 {step["target"]}，取样 {step["sample"]}，半径为短边的 {step["radius"]:.2%}'
+    elif step["action"] == "skin_retouch":
+        label += " · " + skin.describe(step)
     elif "target" in step:
         label += " · " + TARGETS[step["target"]]
     yield f"#### {step['id']}　{label}\n"

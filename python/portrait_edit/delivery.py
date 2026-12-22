@@ -123,6 +123,7 @@ def export_final(job: Path, run: str, settings: dict, *, include_adobe=False, li
     if desktop:
         counts = Counter(p["photoshop"]["state"] for p in photos)
         summary.update(photoshop_count=counts["accepted"], photoshop_states=dict(counts))
+        summary["skin_count"] = sum("skin_retouch" in p["actions"] for p in photos)
     pending = folder / "delivery.json.partial"
     with pending.open("x", encoding="utf-8", newline="\n") as stream:
         json.dump({**summary, "photos": photos}, stream, ensure_ascii=False, sort_keys=True, indent=2)

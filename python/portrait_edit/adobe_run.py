@@ -16,6 +16,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from . import skin
 from .adobe_steps import LABELS
 from .lightroom_export import request_copies
 from .plan import _digest, _publication_lock, load_json, verified_steps
@@ -318,6 +319,26 @@ STATES = {"ready": "待执行", "running": "处理中，请勿重发", "waiting_
           "review": "需复核", "skipped": "已跳过", "done": "已完成"}
 
 
+def _skin_groups(photos, desktop):
+    """Compare the same lighting group, including untouched and rejected frames."""
+    groups = {}
+    for photo in photos:
+        if photo["uuid"] in desktop:
+            groups.setdefault(photo["style_group"], []).append(desktop[photo["uuid"]])
+    for group, items in groups.items():
+        if len(items) < 2 or not any(s["action"] == "skin_retouch" for p in items for s in p["steps"]):
+            continue
+        yield f'<h2>同组肤色对照 · {html.escape(group)}</h2>'
+        yield '<p>对照同一人物受光相近的脸、颈肩与手臂。未采用或未处理的照片显示显影图。</p><div>'
+        for item in sorted(items, key=lambda p: not p["preview"]):
+            path = item["output"] if item["state"] in ("accepted", "inspect") else item["input"]
+            url = html.escape(Path(path).as_uri())
+            label = ("代表照 · " if item["preview"] else "") + item["label"]
+            yield (f'<a href="{url}" title="{html.escape(item["source_path"])}"><img loading="lazy" '
+                   f'src="{url}" alt="{label}">{label}<br>{html.escape(Path(item["source_path"]).name)}</a>')
+        yield "</div>"
+
+
 def _comparison(run, steps, renders, queue, *, desktop=None):
     escape = html.escape
     parts = ['<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>显影与试修对照</title>',
@@ -328,6 +349,8 @@ def _comparison(run, steps, renders, queue, *, desktop=None):
              'img{display:block;width:100%;height:min(55vh,580px);object-fit:contain;background:#f0f2f6}</style>',
              '<h1>显影与试修对照</h1><p>点击图片查看原尺寸。仅显示已落盘的结果。</p>']
     by_uuid = {p["uuid"]: p for p in steps["photos"]}
+    if desktop is not None:
+        parts.extend(_skin_groups(steps["photos"], desktop))
     tasks = {}
     for entry in queue:
         tasks.setdefault(entry["uuid"], []).append(entry)
@@ -342,9 +365,16 @@ def _comparison(run, steps, renders, queue, *, desktop=None):
             notes.append(item["label"])
             if item.get("output"):
                 captions.append(("Photoshop · " + item["label"], item["output"]))
-                captions.append(("局部对照 · 左为显影", item["proof"]))
-            notes.extend(f'{s["id"]} {s["location"]} · {s["observation"]} · {s["stop_when"]}'
-                         for s in item["steps"])
+                label = "皮肤选区及局部对照" if item.get("skin_checks") else "局部对照"
+                captions.append((label + " · 左为显影", item["proof"]))
+            for step in item["steps"]:
+                name = skin.describe(step) if step["action"] == "skin_retouch" else "点修"
+                notes.append(f'{step["id"]} {name} · {step["location"]} · {step["observation"]} · {step["stop_when"]}')
+            for check in item.get("skin_checks", []):
+                ratio = check["detail_ratio"]
+                value = f"{ratio:.2f}" if ratio is not None else "原有细节不足，需看图"
+                notes.append(f'{skin.AREAS[check["area"]]} · 平均亮度变化 {check["light_delta"]:+g} · '
+                             f'色度变化 {check["color_delta"]:g} · 修后与修前细节强度比 {value}')
             if item.get("error"):
                 notes.append(item["error"])
         for e in tasks.get(p["uuid"], []):

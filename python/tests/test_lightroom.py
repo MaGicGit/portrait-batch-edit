@@ -524,6 +524,51 @@ class LightroomWorkflow(unittest.TestCase):
                 automatic.export(self.job, "run-001")
             self.assertNotIn("photoshop_count", self.auto_cli("export", *args, "--lightroom-only"))
 
+    def test_skin_strength_requires_new_proof_and_only_reviewed_layers_ship(self):
+        args = self.desktop_plan()
+        first, second, _ = self.plan["photos"]
+        for i, photo in enumerate([first, second]):
+            photo["photoshop_review"][0].update(location="面颊", photoshop_action=dict(
+                action="skin_retouch", area="cheek", polygon=[[0.25, 0.45], [0.33, 0.42], [0.32, 0.51]],
+                adjustments=dict(light=1+i)))
+        self.compile_plan()
+        def render(row, preview, steps, folder):
+            self.assertEqual(steps[0]["action"], "skin_retouch")
+            self.assertEqual(steps[0]["strength"], self.plan.get("retouch_strength", "natural"))
+            checks = [dict(area="cheek", strength=steps[0]["strength"], detail_ratio=0.98,
+                           light_delta=1.5, color_delta=0.35)]
+            return dict(self.mock_desktop_render(row, preview, steps, folder), skin_checks=checks)
+
+        with patch("portrait_edit.photoshop.render", side_effect=render) as host:
+            preflight = self.auto_cli("preview", "--job", self.job, "--photoshop")
+            self.assertEqual(preflight["retouch_strength"], "natural")
+            self.assertEqual((preflight["skin_photos"], preflight["skin_regions"]), (2, 2))
+            host.assert_not_called()
+            run = self.auto_cli("preview", "--job", self.job, "--photoshop", "--confirmed")
+            old = run["photoshop"][0]["check_key"]
+            self.auto_cli("photoshop", *args, "--accept", old)
+            self.plan["retouch_strength"] = "refined"
+            self.compile_plan()
+            with self.assertRaisesRegex(ValueError, "重新试修"):
+                self.with_plugin(automatic.finish, self.job, "run-001", reviewed=True, photoshop=True)
+            self.assertEqual(self.counts(), [1, 0, 1])
+            changed = self.auto_cli("photoshop", *args, "--apply")["photoshop"][0]
+            self.assertNotEqual(changed["check_key"], old)
+            self.auto_cli("photoshop", *args, "--accept", changed["check_key"])
+            batch = self.auto_cli("finish", *args, "--reviewed", "--photoshop")
+            self.assertEqual(batch["status"], "needs_photoshop_check")
+            page = Path(batch["comparison"]).read_text("utf-8")
+            for term in ("同组肤色对照", "精致人像", "面颊", "细节强度比 0.98"):
+                self.assertIn(term, page)
+            self.auto_cli("photoshop", *args, "--reject", batch["photoshop"][1]["check_key"])
+            delivery = self.auto_cli("export", *args, "--format", "png")
+            self.assertEqual(delivery["skin_count"], 1)
+            photos = json.loads(Path(delivery["manifest"]).read_bytes())["photos"]
+            self.assertEqual([p["actions"] for p in photos], [["skin_retouch"], [], []])
+            self.assertEqual(photos[0]["photoshop"]["skin_checks"][0]["strength"], "refined")
+            self.assertEqual(photos[0]["photoshop"]["psd"], changed["psd"])
+            self.assertEqual(host.call_count, 3)
+
     def test_photoshop_never_executes_missing_empty_manual_or_check_original(self):
         with patch("portrait_edit.photoshop.render") as render:
             with self.assertRaisesRegex(ValueError, "尚未评估"):
