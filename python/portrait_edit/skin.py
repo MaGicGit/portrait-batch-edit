@@ -7,6 +7,8 @@ from dataclasses import dataclass
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageStat
 
+from . import layers
+
 STRENGTHS = {"natural": "自然轻修", "refined": "精致人像", "commercial": "商业精修"}
 AREAS = {"cheek": "面颊", "forehead": "额头", "nose": "鼻部", "chin": "下巴",
          "under_eye": "眼下", "smile_line": "鼻唇沟", "neck": "颈部", "shoulder": "肩部", "arm": "手臂"}
@@ -37,9 +39,9 @@ def _outline(points):
     # Require every other vertex on the same side of each edge. A turn-only
     # check would also admit a self-intersecting star.
     area = sum(x * v - y * u for (x, y), (u, v) in _edges(points)) / 2
-    if not math.isfinite(area) or not area or any(
+    if len(set(map(tuple, points))) != len(points) or not math.isfinite(area) or not area or any(
             _cross(a, b, p) * area <= 0 for a, b in _edges(points) for p in points if p not in (a, b)):
-        raise ValueError("皮肤选区须沿边界依次标出凸多边形，不能交叉、折返或重合")
+        raise ValueError("选区须沿边界依次标出凸多边形，不能交叉、折返或重合")
     return (points if area > 0 else points[::-1]), abs(area)
 
 
@@ -82,13 +84,17 @@ class Region:
     balance: tuple
     match: int
     sample: tuple
+    index: int
+    light_opacity: int
+    color_opacity: int
 
     @property
     def layer_count(self):
         return bool(self.smooth) + bool(self.light) + bool(self.match or any(self.balance))
 
     def numbers(self):
-        return (self.feather, self.radius, self.smooth, self.light, *self.balance, self.match,
+        return (self.index, self.light_opacity, self.color_opacity,
+                self.feather, self.radius, self.smooth, self.light, *self.balance, self.match,
                 *self.sample, *(n for point in self.polygon for n in point))
 
 
@@ -133,11 +139,12 @@ def prepare(image, actions, patches):
                   if "match" in settings else (0, 0, 0))
         balance = tuple(int(settings.get(k, 0)) * scale for k, scale in
                         (("red", color), ("tint", -color), ("warmth", -color)))
-        smooth = opacity[int(settings["smooth"]) - 1] if "smooth" in settings else 0
+        smooth = layers.opacity(item, "smooth", opacity[int(settings["smooth"]) - 1]) if "smooth" in settings else 0
         regions.append(Region(item["area"], strength, polygon, center, max(1, min(60, round(inset * 0.10))),
                               max(3, min(32, round(inset * 0.14))), smooth,
                               int(settings.get("light", 0)) * light, balance, match if "match" in settings else 0,
-                              sample))
+                              sample, layers.number(item, len(regions)+1), layers.opacity(item, "light"),
+                              layers.opacity(item, "color", match if "match" in settings else 65)))
     return regions
 
 
@@ -148,6 +155,9 @@ def _detail(image, mask):
 
 def check_region(before, after, diff, region, patches):
     """Inspect the polygon, excluding intentional clone spots. Leave any stray pixels in diff."""
+    def issue(part, message):
+        return layers.LayerIssue(f"P{region.index}.{part}", message)
+
     xs, ys = zip(*region.polygon)
     left, top = min(xs)-1, min(ys)-1
     box = (left, top, max(xs)+2, max(ys)+2)
@@ -163,24 +173,27 @@ def check_region(before, after, diff, region, patches):
         draw.rectangle((x-left-pad, y-top-pad, x-left+pad, y-top+pad), fill=0)
     changed = ImageStat.Stat(diff.crop(box), mask)
     if not changed.count[0] or max(changed.mean) < 0.01:
-        raise ValueError("皮肤选区没有可核验的变化，请检查位置或保留显影图")
+        part = "smooth" if region.smooth else "light" if region.light else "color"
+        raise issue(part, "皮肤选区没有可核验的变化，请检查位置或保留显影图")
     old = ImageStat.Stat(original, mask).mean
     new = ImageStat.Stat(result, mask).mean
     light = new[0] - old[0]
     color = math.dist(old[1:], new[1:])
     if abs(light) > abs(region.light) + 2 or (region.light and light * region.light <= 0):
-        raise ValueError("皮肤亮度变化方向或幅度异常")
+        raise issue("light" if region.light else "smooth" if region.smooth else "color", "皮肤亮度变化方向或幅度异常")
     if color > PROFILES[region.strength][3] * 0.6 or max(v[1] for v in changed.extrema) > 48:
-        raise ValueError("皮肤偏色或局部变化过强，请减弱修色")
+        raise issue("color" if region.match or any(region.balance) else "smooth" if region.smooth else "light",
+                    "皮肤偏色或局部变化过强，请减弱修色")
     if region.match:
         reference = Image.new("RGB", (1, 1), region.sample).convert("YCbCr").getpixel((0, 0))[1:]
         if math.dist(new[1:], reference) >= math.dist(old[1:], reference):
-            raise ValueError("肤色没有接近选定参照，请复核取样")
+            raise issue("color", "肤色没有接近选定参照，请复核取样")
     baseline = _detail(original.getchannel(0), mask)
     detail = _detail(result.getchannel(0), mask)
     ratio = detail / baseline if baseline >= 0.5 else None
     if (ratio is None and region.smooth) or (ratio is not None and ratio < 0.8):
-        raise ValueError("皮肤细节不足或纹理损失过多，不能采用柔肤结果")
+        raise issue("smooth" if region.smooth else "light" if region.light else "color",
+                    "皮肤细节不足或纹理损失过多，不能采用柔肤结果")
     diff.paste((0, 0, 0), box, allowed)
     return {"area": region.area, "strength": region.strength, "light_delta": round(light, 2),
             "color_delta": round(color, 2), "detail_ratio": round(ratio, 3) if ratio is not None else None}

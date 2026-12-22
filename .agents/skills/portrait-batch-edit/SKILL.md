@@ -1,6 +1,6 @@
 ---
 name: portrait-batch-edit
-description: 从选片报告、CSV、JSON、XMP、Lightroom Classic 选区、文件夹或已有批次自动修图出片，也可只生成方案。默认自然轻修，逐张看图，按需调用本机 Photoshop 保纹理磨皮、祛痘、均匀肤色、改善脸色、眼下阴影和油光，保留分层 PSD。支持 JPEG、WebP 质量和 PNG、TIFF 无损格式。经确认在虚拟副本打样，审片后批量显影，可单独授权 Adobe 试修。
+description: 从选片报告、CSV、JSON、XMP、Lightroom Classic 选区、文件夹或已有批次自动修图出片，也可只生成方案。默认自然轻修，显影后逐张查看全尺寸照片，按需调用本机 Photoshop 精修皮肤、眼神、唇齿、妆容、光影、发丝、衣物和背景，保留分层 PSD，不自然时逐层减弱或回退。检查构图与同组色调，支持原尺寸、社交和打印输出。经确认在虚拟副本打样，审片后批量显影，可单独授权 Adobe 试修。
 ---
 
 # Lightroom Classic 人像批量修图
@@ -15,12 +15,14 @@ description: 从选片报告、CSV、JSON、XMP、Lightroom Classic 选区、文
 
 ## 自动判断和执行本机 Photoshop 精修
 
-用户要求磨皮、优化肤色或脸色、自动精修、按需使用 Photoshop 或自动出片时，读项目根目录的 `docs/photoshop.md` 和本技能的[皮肤精修判断](references/skin-retouch.md)。从当前选区、已导入文件夹开始时，按本 Skill 的导出与扫描步骤取得清单和联系表，再接 auto preview。仅要求方案或预检时不执行精修。只换格式时沿用既有版本。
+自动出片、自然轻修、局部优化和本机 Photoshop 精修都先读项目根目录的 `docs/photoshop.md`、[分部位精修与验收](references/portrait-retouch.md)和[皮肤精修判断](references/skin-retouch.md)。从当前选区、已导入文件夹开始时，按下方导出与扫描步骤取得清单和联系表，再接 auto preview。仅要求方案或预检时不执行精修。只换规格时沿用既有版本。
 
-1. 默认在方案顶层写 `"retouch_strength": "natural"`（自然轻修），无需追问力度。仅在用户指定时选 `refined`（精致人像）或 `commercial`（商业精修）。三档都保留毛孔、皮肤原色和个人特征。
-2. 当前对话逐张看预览，按交付尺寸判断影响，放大核对。每张填写 `photoshop_review`。已自然或全局显影即可解决时用空数组，写明保留依据。不能可靠定位时保留或写 `check_original`。仅在确认需要时写 `retouch` 和 `photoshop_action`。临时小瑕疵用 `clone_patch`，安全皮肤区用 `skin_retouch`，仅选需要的柔肤、修色、取样协调或局部明暗。按单张画面逐人定区域，主动避开五官与毛发。禁止用评分、文件名、默认坐标、他片坐标或脚本代替看图。组内有皮肤精修时选有代表性的实际候选打样。
-3. 在 `auto preview` 和 `auto finish` 都加 `--photoshop`。只在明确获准创建虚拟副本后传 `--confirmed`。按返回的 photoshop 条目，用 `view_image` 查看每张 inspect 的 input、output 和 proof。核对肤质、脸颈过渡、同组气色和停手条件。自动检查通过后仍须逐张看图，再由当前对话执行 `auto photoshop --accept` 或 `--reject`。无需让用户挑点位或逐张决定。失败时保留显影图和现场，说明待办，不得上传替代。
-4. 展示已核验的实际代表照、力度、对照页和待复核项。等待用户实际审片并明确认可本版、确认批量后才传 `--reviewed`。批量后继续逐张核验，`ready_for_export` 时自动执行 `auto export`。只有 `delivered` 才报告出片，列明皮肤精修、点修、保留、未采用和待人工复核的照片，并提供成片、对照页和分层 PSD 位置。
+1. 默认在方案顶层写 `"retouch_strength": "natural"`（自然轻修），无需追问力度。仅按用户指定用 `refined`（精致人像）或 `commercial`（商业精修）。自然档禁用分频，其他档仅用于确有需要的近景。三档均保护个人特征。禁止自动瘦脸、放大眼睛、液化或改变身形。商业造型另需用户单独授权，列为人工项。
+2. 当前对话逐张看预览。按同光代表照协调曝光、白平衡、反差与肤色，检查留白、水平线、人物比例、裁切和交付尺寸。每张填 `photoshop_review` 作为候选，无需处理时用 `[]` 并写保留依据。细节不清可写 `check_original`。选择能体现同组处理重点的真实候选打样。只在明确获准创建代表照虚拟副本后执行 `auto preview --photoshop --confirmed`。
+3. **每个阶段显影后，先打开所有 `state=full_size` 条目的 `input` 全尺寸 PNG，含预判无需精修的照片。** 用 `view_image` 逐张查看，细节用 `auto photoshop --crop` 取 1:1 裁片，对照同光组实际代表照。逐人核实皮肤、妆容、环境反色、面部双曲线光影、眼白和虹膜、眉睫、唇齿、头发、衣物、背景、噪点与锐度。禁止用预览、评分、他片坐标或脚本代替。看不清时保留并标注原因，未能打开显影图时不得登记已看。
+4. 按每张的 `review_key` 写全尺寸复核 JSON。填构图、同组色调、观察依据及实际 `photoshop_review`，可增删候选、重新定位或全部取消。按需标出五官保护区、脸颈或手臂参照点。用 `auto photoshop --assess` 提交已看过的条目。仅执行明确选定的 `skin_retouch`、`portrait_detail`、`clone_patch` 和 `clone_region`。局部蒙版建议保持独立。保留显影图、分层 PSD 和所有尝试。
+5. 对每张 `inspect` 打开 `input`、`output`、`proof`，检查原尺寸和交付尺寸。出现塑料感、假白、偏色、光晕、模糊、接缝、重复纹理时，当前对话主动对相应图层执行 `--reduce`，复看新版，仍不自然则继续减弱至回退。误伤五官或个人特征时直接 `--rollback`。保留其他有效图层。只对已目视通过的最新 `check_key` 执行 `--accept`。整张均不宜采用时 `--reject`。无需让用户逐张决定。失败时保留现场并列明原因，不上传替代。
+6. 到 `awaiting_review` 后展示实际代表照、力度、对照页与待办。等用户看过并明确认可本版、确认批量后才执行 `auto finish --photoshop --reviewed`。对其余照片重复第 3～5 步。`ready_for_export` 时自动执行 `auto export`，默认原尺寸，按需用社交或打印规格。只有 `delivered` 才报告出片，列明全尺寸复核、已精修、减弱或回退、保留和待人工复核情况，提供成片、对照页和分层 PSD 位置。
 
 ## 按步骤执行 Adobe 修图
 
@@ -70,7 +72,7 @@ description: 从选片报告、CSV、JSON、XMP、Lightroom Classic 选区、文
 
 ## 看图与写方案
 
-打开索引中的每张联系表，按主光方向、光质、环境色和背景分组。读[修图手册的场景与部位索引](references/editing-policy.md)，依画面进入 Varis 或 Kelby 的对应案例。再打开每张照片的预览，比较受光侧与背光侧、脸与颈、人物与背景，决定哪一处最影响这张人像，或哪些特征值得保留。插件向 Lightroom 请求 2048 × 2048 的 JPEG 预览。判断微小细节时注意预览分辨率，只有能定位到会影响成片的干扰才建议用原片 1:1 复核。
+打开索引中的每张联系表，按主光方向、光质、环境色和背景分组。读[修图手册的场景与部位索引](references/editing-policy.md)，依画面进入 Varis 或 Kelby 的对应案例。再打开每张照片的预览，比较受光侧与背光侧、脸与颈、人物与背景，决定哪一处最影响这张人像，或哪些特征值得保留。插件向 Lightroom 请求 2048 × 2048 的 JPEG 预览。自动精修时每张都要在显影后复核全尺寸照片，预览无法确认的细节先标为待查。
 
 在 `$job\ai-edit-plan.json` 写入 v1.0 方案。项目内 `examples/ai-edit-plan.example.json` 有完整样例，`python/portrait_edit/edit-plan.schema.json` 定义结构，`python/portrait_edit/develop-settings.json` 给出支持的滑块及范围。
 
@@ -78,12 +80,12 @@ description: 从选片报告、CSV、JSON、XMP、Lightroom Classic 选区、文
 - `global_settings` 填 Lightroom 滑块的**最终绝对值**。从 `current_settings` 出发，例如当前曝光 +0.40 EV，想提亮 0.15 EV，应写 0.55。只写确实需要改动且原片支持的键。无须改动时可写 `{}`。渲染成片使用增量型白平衡滑块的最终读数，RAW 按清单记录的色温与色调读数判断。旧清单缺基线时，已有显影的照片宜重新导出。
 - `notes` 第一行写该片首要问题或保留理由。后续行可记录显影时需要复核的位置和原因。用 `confidence` 反映可见证据。
 - 逐张检查 `facial_skin`、`iris_pupil`、`hair`、`background`，需要时用 `subject` 定位眼窝或其他主体部位。把 `local_adjustments` 按对成片的影响排列。新建议用 `location` 定位人物及画面方位，`observation` 写可见迹象和参照，`instruction` 写操作顺序与需要避开的边界，`stop_when` 写回看原图时可判断的停手条件。状态为 `proposed_not_applied`。已有良好质感或区域不可见时，说明保留或跳过的理由，`settings` 用 `{}`。有可判断的数值时才填写相应的局部滑块。
-- 每张新方案填写 `photoshop_review`，已评估且无候选事项时填 `[]`。每项用 `location`、`observation`、`instruction`、`stop_when` 写清人物、位置、同光参照、操作和停手条件。全局曝光和白平衡交给 Lightroom。预计显影后仍需处理且能安全定位的局部皮肤问题按上节执行。同处不要重复写入 Lightroom 待操作清单。复杂重建仅写手工说明。只做 Lightroom 时保留局部人工建议。
+- 每张新方案填写 `photoshop_review`，已评估且无候选事项时填 `[]`。每项用 `location`、`observation`、`instruction`、`stop_when` 写清人物、位置、同光参照、操作和停手条件。全局曝光和白平衡交给 Lightroom。局部精修按上节逐张决定。同处不要重复写入 Lightroom 待操作清单。复杂重建仅写手工说明。只做 Lightroom 时保留局部人工建议。
 - 跨光线组分别决定风格，同组根据每张曝光、肤色与背景微调。省略不确定的全局参数，保留个体肤色、皮肤纹理和场景氛围。
 
 ## 审阅与应用
 
-运行 `& $pythonBin -m portrait_edit.cli validate --manifest "$job\manifest.json" --plan "$job\ai-edit-plan.json" --out "$job\output"`。使用 `normalized-plan.json` 和 `report.html` 核对代表照、限幅和局部建议。输出可点击的报告路径、照片数、分组数及主要复核点。在「同组连拍对照」按时间比较输入预览，优先复核被标记的照片。逐张核对滑块的当前值、方案目标、最终值和变化量，关注因限幅而跳过的滑块。报告总览下的「Photoshop 精修候选」供摄影师审完 Lightroom 效果后挑片，点文件名可跳到该片的显影方案。
+运行 `& $pythonBin -m portrait_edit.cli validate --manifest "$job\manifest.json" --plan "$job\ai-edit-plan.json" --out "$job\output"`。使用 `normalized-plan.json` 和 `report.html` 核对代表照、限幅和局部建议。输出可点击的报告路径、照片数、分组数及主要复核点。在「同组连拍对照」按时间比较输入预览，优先复核被标记的照片。逐张核对滑块的当前值、方案目标、最终值和变化量，关注因限幅而跳过的滑块。「Photoshop 精修候选」仅展示预览阶段建议，实际操作和回退见本次运行的 `photoshop.html`。
 
 手动流程在 Lightroom 的 `Apply Plan to Virtual Copies` 菜单先选择 `preview-plan.csv`，经用户确认创建每组代表照。用户检查实际虚拟副本并明确认可本版效果后，再选择同目录的 `apply-plan.csv` 并确认。只改 Photoshop、局部建议或备注时重新运行 validate，可沿用原 Lightroom 副本。代表照的精修操作或力度变化后必须重新试修、审片。若更改全局目标、原片显影基线、分组、代表照或手调了代表照，请更新方案并重新打样。取消或中断后使用同一份 CSV 续做。
 

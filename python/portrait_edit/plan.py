@@ -133,7 +133,7 @@ def _normalize(manifest, plan):
         item["preview"] = item is reps[item["style_group"]][1]
     # Preserve older validated jobs byte-for-byte when they have no skin recipes.
     if "retouch_strength" not in plan and any(
-            r.get("photoshop_action", {}).get("action") == "skin_retouch"
+            r.get("photoshop_action", {}).get("action") in ("skin_retouch", "portrait_detail", "clone_region")
             for p in normalized for r in p.get("photoshop_review", [])):
         plan = {**plan, "retouch_strength": "natural"}
     return {**{k: v for k, v in plan.items() if k not in ("develop_revision", "review_revision", "legacy_csv_revision", "selection")},
@@ -260,8 +260,13 @@ def verified_steps(job: Path) -> tuple[dict, str]:
         steps = build_steps(plan)
         if steps["example_only"]:
             raise ValueError("样例禁止执行")
+        published = load_json(out / "adobe-steps.json")
+        # Earlier jobs used the strength on individual skin steps only. Their normalized plan
+        # and review_revision already include the same setting.
+        if "retouch_strength" in steps and "retouch_strength" not in published:
+            published["retouch_strength"] = steps["retouch_strength"]
         if (_digest(load_json(out / "normalized-plan.json")) != _digest(plan)
-                or _digest(load_json(out / "adobe-steps.json")) != _digest(steps)
+                or _digest(published) != _digest(steps)
                 or not _csv_matches(out, rows, steps["csv_revision"])):
             raise ValueError("方案或 CSV 与原始输入不一致，请重新 validate")
         # Match the existing LrMD5 digest used as the plugin's copy key.

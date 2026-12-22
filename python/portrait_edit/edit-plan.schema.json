@@ -21,6 +21,67 @@
     "correction": {
       "type": "integer", "minimum": -3, "maximum": 3, "not": { "const": 0 }
     },
+    "polygon": {
+      "type": "array", "minItems": 3, "maxItems": 12, "uniqueItems": true,
+      "items": { "$ref": "#/$defs/point" }
+    },
+    "grade": { "type": "integer", "minimum": 1, "maximum": 3 },
+    "portraitDetail": {
+      "type": "object", "additionalProperties": false,
+      "required": ["action", "area", "polygon", "adjustments"],
+      "properties": {
+        "action": { "const": "portrait_detail" },
+        "area": { "enum": ["iris", "sclera", "lashes", "brow", "lips", "teeth", "hair",
+                            "clothing", "background", "face", "makeup", "reflection", "skin"] },
+        "polygon": { "$ref": "#/$defs/polygon" },
+        "face_width": { "type": "number", "minimum": 0.25, "maximum": 1 },
+        "adjustments": {
+          "type": "object", "minProperties": 1, "additionalProperties": false,
+          "properties": {
+            "light": { "$ref": "#/$defs/correction" },
+            "contrast": { "$ref": "#/$defs/grade" },
+            "red": { "$ref": "#/$defs/correction" },
+            "warmth": { "$ref": "#/$defs/correction" },
+            "tint": { "$ref": "#/$defs/correction" },
+            "desaturate": { "$ref": "#/$defs/grade" },
+            "sharpen": { "$ref": "#/$defs/grade" },
+            "denoise": { "$ref": "#/$defs/grade" },
+            "blur": { "$ref": "#/$defs/grade" },
+            "frequency_low": { "$ref": "#/$defs/grade" },
+            "frequency_high": { "$ref": "#/$defs/grade" }
+          }
+        }
+      }
+    },
+    "cloneRegion": {
+      "type": "object", "additionalProperties": false,
+      "required": ["action", "area", "polygon", "sample"],
+      "properties": {
+        "action": { "const": "clone_region" },
+        "area": { "enum": ["flyaway", "clothing", "background", "lips", "makeup"] },
+        "polygon": { "$ref": "#/$defs/polygon" },
+        "sample": { "$ref": "#/$defs/point" }
+      }
+    },
+    "fullSize": {
+      "type": "object", "additionalProperties": false,
+      "required": ["review_key", "composition", "tone", "observation", "photoshop_review"],
+      "properties": {
+        "review_key": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "composition": { "$ref": "#/$defs/reviewText" },
+        "tone": { "$ref": "#/$defs/reviewText" },
+        "observation": { "$ref": "#/$defs/reviewText" },
+        "photoshop_review": { "$ref": "#/properties/photos/items/properties/photoshop_review" },
+        "protect": { "type": "array", "maxItems": 48, "items": { "$ref": "#/$defs/polygon" } },
+        "references": {
+          "type": "array", "maxItems": 12,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["face", "body"],
+            "properties": { "face": { "$ref": "#/$defs/point" }, "body": { "$ref": "#/$defs/point" } }
+          }
+        }
+      }
+    },
     "skinRetouch": {
       "type": "object",
       "additionalProperties": false,
@@ -28,10 +89,7 @@
       "properties": {
         "action": { "const": "skin_retouch" },
         "area": { "enum": ["cheek", "forehead", "nose", "chin", "under_eye", "smile_line", "neck", "shoulder", "arm"] },
-        "polygon": {
-          "type": "array", "minItems": 3, "maxItems": 12, "uniqueItems": true,
-          "items": { "$ref": "#/$defs/point" }
-        },
+        "polygon": { "$ref": "#/$defs/polygon" },
         "adjustments": {
           "type": "object", "minProperties": 1, "additionalProperties": false,
           "properties": {
@@ -226,7 +284,8 @@
               "properties": {
                 "adobe_action": { "$ref": "#/$defs/blemishes" },
                 "photoshop_action": {
-                  "oneOf": [{ "$ref": "#/$defs/clonePatch" }, { "$ref": "#/$defs/skinRetouch" }]
+                  "oneOf": [{ "$ref": "#/$defs/clonePatch" }, { "$ref": "#/$defs/skinRetouch" },
+                            { "$ref": "#/$defs/portraitDetail" }, { "$ref": "#/$defs/cloneRegion" }]
                 },
                 "decision": { "enum": ["retouch", "check_original"] },
                 "location": { "$ref": "#/$defs/reviewText" },

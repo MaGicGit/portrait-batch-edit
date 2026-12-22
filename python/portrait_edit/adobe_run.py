@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import skin
+from . import portrait, skin
 from .adobe_steps import LABELS
 from .lightroom_export import request_copies
 from .plan import _digest, _publication_lock, load_json, verified_steps
@@ -73,6 +73,7 @@ def _has_identity(steps):
 
 def preflight(steps):
     return {"develop_revision": steps["develop_revision"], "review_revision": steps["review_revision"],
+            "retouch_strength": steps.get("retouch_strength", "natural"),
             "lightroom_identity": _has_identity(steps),
             "photos": [{"source_path": p["source_path"], "uuid": p["uuid"], "preview": p["preview"],
                         "style_group": p["style_group"], "assessment": p["photoshop_assessment"],
@@ -326,10 +327,10 @@ def _skin_groups(photos, desktop):
         if photo["uuid"] in desktop:
             groups.setdefault(photo["style_group"], []).append(desktop[photo["uuid"]])
     for group, items in groups.items():
-        if len(items) < 2 or not any(s["action"] == "skin_retouch" for p in items for s in p["steps"]):
+        if len(items) < 2:
             continue
         yield f'<h2>同组肤色对照 · {html.escape(group)}</h2>'
-        yield '<p>对照同一人物受光相近的脸、颈肩与手臂。未采用或未处理的照片显示显影图。</p><div>'
+        yield '<p>以代表照对照肤色、曝光、白平衡与反差。未采用或未处理的照片显示显影图。</p><div>'
         for item in sorted(items, key=lambda p: not p["preview"]):
             path = item["output"] if item["state"] in ("accepted", "inspect") else item["input"]
             url = html.escape(Path(path).as_uri())
@@ -363,13 +364,30 @@ def _comparison(run, steps, renders, queue, *, desktop=None):
         if desktop is not None:
             item = desktop[p["uuid"]]
             notes.append(item["label"])
+            if "assessment" in item:
+                review = item["assessment"]
+                notes.extend([f'全尺寸复核 · {skin.STRENGTHS[item["strength"]]} · {review["observation"]}',
+                              f'构图 · {review["composition"]}', f'同组色调 · {review["tone"]}'])
+            elif item["state"] == "full_size":
+                notes.append("下列为预览候选，须逐张复核显影图后决定。")
             if item.get("output"):
                 captions.append(("Photoshop · " + item["label"], item["output"]))
                 label = "皮肤选区及局部对照" if item.get("skin_checks") else "局部对照"
                 captions.append((label + " · 左为显影", item["proof"]))
             for step in item["steps"]:
-                name = skin.describe(step) if step["action"] == "skin_retouch" else "点修"
+                name = ("点修" if step["action"] == "clone_patch" else skin.describe(step)
+                        if step["action"] == "skin_retouch" else portrait.describe(step))
                 notes.append(f'{step["id"]} {name} · {step["location"]} · {step["observation"]} · {step["stop_when"]}')
+            for event in item.get("history", []):
+                changes = "、".join(f"{k} → {v}%" for k, v in event["changes"].items())
+                notes.append(f'{event["folder"]} · {changes} · {event["reason"]}')
+            if item.get("layers"):
+                notes.append("相对方案强度 · " + "、".join(f"{k} {v}%" for k, v in item["layers"].items()))
+            for check in item.get("detail_checks", []):
+                notes.append(f'{check["id"]} · {portrait.AREAS[check["area"]]} · 亮度变化 {check["light_delta"]:+g}'
+                             f' · 色度变化 {check["color_delta"]:g} · 边缘变化 {check["edge_delta"]:g}')
+            for check in item.get("reference_checks", []):
+                notes.append(f'脸与颈肩或手臂的亮度差变化 {check["face_body_light_change"]:+g}')
             for check in item.get("skin_checks", []):
                 ratio = check["detail_ratio"]
                 value = f"{ratio:.2f}" if ratio is not None else "原有细节不足，需看图"
@@ -389,8 +407,17 @@ def _comparison(run, steps, renders, queue, *, desktop=None):
         parts.append("</div>")
         if desktop is not None and item.get("psd"):
             parts.append(f'<p><a href="{escape(Path(item["psd"]).as_uri())}">打开分层 PSD</a></p>')
+        if desktop is not None and item.get("history"):
+            parts.append("<details><summary>减弱与回退前的版本 · 仅供对照</summary>")
+            for event in item["history"]:
+                if event.get("psd"):
+                    url = escape(Path(event["psd"]).as_uri())
+                    parts.append(f'<p><a href="{url}">{escape(event["folder"])} · 旧版 PSD</a>'
+                                 f'　{escape(event["reason"])}</p>')
+            parts.append("</details>")
+        manual = desktop[p["uuid"]].get("manual", p["photoshop"]) if desktop is not None else p["photoshop"]
         notes.extend(f'{s["id"]} {LABELS[s["action"]]} · {s["location"]}　{s["instruction"]}'
-                     for s in p["photoshop"] if s["executor"] == "manual")
+                     for s in manual if s["executor"] == "manual")
         parts.extend(f"<p>{escape(n)}</p>" for n in notes)
         parts.append("</section>")
     parts.append("</html>")

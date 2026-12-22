@@ -8,7 +8,7 @@ import math
 import re
 from pathlib import Path
 
-from . import skin
+from . import portrait, skin
 
 
 TARGETS = {"facial_skin": "人物 → 面部皮肤", "iris_pupil": "人物 → 虹膜和瞳孔",
@@ -31,7 +31,8 @@ LABELS = {"apply_develop": "全局显影 · Lightroom 虚拟副本", "preserve":
           "local_suggestion": "局部蒙版 · 手工建议，未应用", "check_original": "原片 1:1 复核 · 禁止自动修复",
           "retouch": "Photoshop 手工精修", "masked_tone": "Adobe 试调背景 · 需授权",
           "remove_blemishes": "Adobe 整图祛瑕 · 需单独授权", "clone_patch": "本机 Photoshop · 邻近取样点修",
-          "skin_retouch": "本机 Photoshop · 皮肤精修"}
+          "skin_retouch": "本机 Photoshop · 皮肤精修", "portrait_detail": "本机 Photoshop · 人像细节",
+          "clone_region": "本机 Photoshop · 分区仿制"}
 DETAILS = {"location": "位置", "observation": "观察依据", "instruction": "操作", "stop_when": "停手条件"}
 IDENTITY = ("source_path", "preview_path", "catalog_id", "uuid", "develop_stamp", "style_group", "preview")
 ASSESSMENT = {"missing": "尚未评估 Photoshop 候选", "empty": "已评估，无 Photoshop 修补候选",
@@ -63,11 +64,19 @@ def _photo_steps(photo, strength):
             ps.append(dict(executor="adobe", alternative_to=local["id"], **item["adobe_action"],
                            **{**detail, "instruction": "确认仍需调整且未手工执行。选择主体并反选，检查发缘、皮肤和衣物，"
                               "仅对通过检查的背景蒙版试调。无法确认选区时转人工，禁止调整全图。"}))
-    for item in photo.get("photoshop_review", []):
+    ps = review_steps(photo.get("photoshop_review", []), strength, ps)
+    status = "missing" if "photoshop_review" not in photo else "reviewed" if photo["photoshop_review"] else "empty"
+    return {**{k: photo[k] for k in IDENTITY}, "notes": notes, "photoshop_assessment": status,
+            "lightroom": lr, "photoshop": ps}
+
+
+def review_steps(reviews, strength, existing=()):
+    ps = list(existing)
+    for item in reviews:
         step = {k: item[k] for k in (*DETAILS, "decision")}
         if "photoshop_action" in item:
             step.update(executor="photoshop", **item["photoshop_action"])
-            if step["action"] == "skin_retouch":
+            if step["action"] != "clone_patch":
                 step["strength"] = strength
         elif "adobe_action" in item:
             step.update(executor="adobe", **item["adobe_action"])
@@ -76,10 +85,10 @@ def _photo_steps(photo, strength):
         ps.append(step)
     actions = [s["action"] for s in ps if s["executor"] == "adobe"]
     if len(set(actions)) != len(actions):
-        raise ValueError(f"{photo['source_path']} · 同一张照片不能重复指定同一 Adobe 自动操作")
+        raise ValueError("同一张照片不能重复指定同一 Adobe 自动操作")
     patches = [s for s in ps if s["action"] == "clone_patch"]
     regions = [s for s in ps if s["action"] == "skin_retouch"]
-    if (patches or regions) and "remove_blemishes" in actions:
+    if any(s["executor"] == "photoshop" for s in ps) and "remove_blemishes" in actions:
         raise ValueError("本机精修不能同时指定整图祛瑕")
     if len(patches) > 12:
         raise ValueError("每张最多点修 12 处")
@@ -88,11 +97,10 @@ def _photo_steps(photo, strength):
                 not all(math.isfinite(v) for v in (*step["target"], *step["sample"], step["radius"]))):
             raise ValueError("Photoshop 修补和取样坐标须有效且不同")
     skin.validate_regions(regions)
+    portrait.validate(ps)
     for i, step in enumerate(ps, 1):
         step["id"] = f"P{i}"
-    status = "missing" if "photoshop_review" not in photo else "reviewed" if photo["photoshop_review"] else "empty"
-    return {**{k: photo[k] for k in IDENTITY}, "notes": notes, "photoshop_assessment": status,
-            "lightroom": lr, "photoshop": ps}
+    return ps
 
 
 def build_steps(plan: dict) -> dict:
@@ -101,6 +109,7 @@ def build_steps(plan: dict) -> dict:
     order = {g["id"]: i for i, g in enumerate(groups)}
     photos = sorted(plan["photos"], key=lambda p: (order[p["style_group"]], p["manifest_order"]))
     return {"schema_version": "adobe-steps/1", "example_only": plan.get("example_only", False),
+            **({"retouch_strength": plan["retouch_strength"]} if "retouch_strength" in plan else {}),
             "develop_revision": plan["develop_revision"], "review_revision": plan["review_revision"],
             "csv_revision": plan.get("legacy_csv_revision", plan["develop_revision"]),
             "global_style_summary": plan.get("global_style_summary", ""), "style_groups": groups,
@@ -123,6 +132,8 @@ def _step_lines(step):
         label += f' · 目标 {step["target"]}，取样 {step["sample"]}，半径为短边的 {step["radius"]:.2%}'
     elif step["action"] == "skin_retouch":
         label += " · " + skin.describe(step)
+    elif step["action"] in ("portrait_detail", "clone_region"):
+        label += " · " + portrait.describe(step)
     elif "target" in step:
         label += " · " + TARGETS[step["target"]]
     yield f"#### {step['id']}　{label}\n"

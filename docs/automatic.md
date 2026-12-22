@@ -17,7 +17,19 @@ Codex 准备预览、逐张看图、编写方案并请求打样。Lightroom 弹�
 | 成片 | JPEG 92、JPEG 98、WebP 85、PNG 原尺寸无损、TIFF 8 位 LZW。也可输入 JPEG 或 WebP 的具体质量 1～100。 |
 | 保存位置 | 默认使用工作目录下的 `final`。可在指令中另选父目录。 |
 
-命令不指定格式时默认 JPEG，有损格式省略质量时默认 92。质量值控制本地编码器，100 仍是有损编码。JPEG 使用 4:4:4，含透明区域的图片请用其他格式。PNG 直接复制已核验的渲染文件。TIFF 使用每通道 8 位和 LZW 无损压缩。PNG、TIFF 不接受数字质量。
+未指定时采用原尺寸 JPEG 92。质量值控制本地编码器，100 仍是有损编码。JPEG 使用 4:4:4，含透明区域的图片请用其他格式。原尺寸未加输出锐化的 PNG 直接复制已核验的渲染文件。TIFF 使用每通道 8 位和 LZW 无损压缩。PNG、TIFF 不接受数字质量。
+
+### 输出用途
+
+按用户交付要求选择，无需额外询问。下表参数可用于 `auto start`、`finish` 和 `export`。显影与 Photoshop 始终用原尺寸。输出仅对另存文件生效，先按比例缩小，再做用途对应的输出锐化，保留 ICC 配置。显式 `--quality` 优先。
+
+| 用途 | 默认长边与锐化 | JPEG / WebP 默认质量 |
+| --- | --- | --- |
+| `--profile original` 原尺寸 | 原尺寸，不追加锐化 | 92 |
+| `--profile social` 社交 | 至多 2048 像素，轻微锐化 | 90 |
+| `--profile print` 打印 | 原尺寸，适量输出锐化。除 WebP 外标记 300 ppi | 97 |
+
+可追加 `--long-edge 1600` 等像素上限，范围 256～30000。不拉伸、不裁切、不放大。指定 profile 会重置此前的长边限制，想沿用自定长边时一并传入。打印时如有物理尺寸与目标像素密度，按目标计算长边，像素不足时明确说明。纸张软打样需另行核对。交付清单分别记录 `input_size` 和实际 `size`。
 
 ## 当前 Codex 对话的执行顺序
 
@@ -38,7 +50,9 @@ $job = $start.job
 
 按 Skill 的「看图与写方案」打开 `$start.index` 中的每张联系表和每张预览，逐张检查，写入 `$start.plan`。仅当前 Codex 对话负责图像判断。无可读预览时报告原因，禁止用默认参数假装已看图。
 
-**自动出片默认采用[本机 Photoshop 自然轻修](photoshop.md)。** 根据每张画面决定是否需要点修、保纹理磨皮、局部肤色或脸色优化。精致人像、商业精修只在用户指定时使用。 接下来按该文档完成逐张评估、打样、对照、审片和出片。处理当前选区、已导入文件夹或已有工作目录时，按 Skill 获取清单、联系表和逐张方案后也能进入这一步。用户只要 Lightroom、只要 Adobe 连接器或续做原来的纯显影批次时，使用下方不带 `--photoshop` 的命令。
+**自动出片默认采用[本机 Photoshop 自然轻修](photoshop.md)。** 精致人像、商业精修只在用户指定时使用。处理当前选区、已导入文件夹或已有工作目录时，按 Skill 获取清单、联系表和逐张方案后也能进入这一步。
+
+默认路线按上述本机精修文档执行。预览只列候选，`preview` 和 `finish` 都加 `--photoshop`。每次显影后逐张看全尺寸，提交 `auto photoshop --assess`，核验按需生成的 PSD 和对照图。发现不自然时逐层减弱或回退。用户看过并认可实际代表照才能继续批量。完成全批次复核后执行 `auto export`，沿用已选交付规格。下方第 2、3 节的省略 `--photoshop` 命令仅用于用户指定纯 Lightroom、单独 Adobe 连接器或续做原来的纯显影批次。
 
 ### 2. 生成代表照并停下审片
 
@@ -73,6 +87,8 @@ $final
 ```powershell
 & $pythonBin -X utf8 -m portrait_edit.cli auto export --job $job --run $run --format png
 & $pythonBin -X utf8 -m portrait_edit.cli auto export --job $job --run $run --format webp --quality 88
+& $pythonBin -X utf8 -m portrait_edit.cli auto export --job $job --run $run --profile social --long-edge 1600
+& $pythonBin -X utf8 -m portrait_edit.cli auto export --job $job --run $run --profile print --format tiff
 ```
 
 本机精修批次默认采用已核验的 Photoshop 结果。要单独另存 Lightroom 显影版用 `auto export --lightroom-only`。

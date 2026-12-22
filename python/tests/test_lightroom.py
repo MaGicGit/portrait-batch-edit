@@ -13,6 +13,8 @@ from unittest.mock import patch
 
 from PIL import Image
 from portrait_edit import automatic
+from portrait_edit import photoshop_run
+from portrait_edit.layers import LayerIssue
 from portrait_edit.adobe_run import _render, _load_phase, execute
 from portrait_edit.cli import main
 from portrait_edit.lightroom_export import export_lightroom
@@ -476,12 +478,31 @@ class LightroomWorkflow(unittest.TestCase):
         return {key: hashlib.sha256(path.read_bytes()).hexdigest()
                 for key, path in (("sha256", png), ("psd_sha256", psd), ("proof_sha256", proof))}
 
+    def assessment(self, entry, items=None):
+        photo = next(p for p in self.plan["photos"] if p["source_path"] == entry["source_path"])
+        return dict(review_key=entry["review_key"], composition="构图完整", tone="同光线组未见偏移",
+                    observation="测试显影图复核", photoshop_review=photo["photoshop_review"] if items is None else items)
+
+    def submit(self, decisions):
+        path = self.job / "full-size.json"
+        path.write_text(json.dumps({"photos": decisions}), "utf-8")
+        return self.auto_cli("photoshop", "--job", self.job, "--run", "run-001", "--assess", path)
+
+    def review_renders(self, state):
+        self.assertEqual(state["status"], "needs_full_size_review")
+        return self.submit([self.assessment(e) for e in state["photoshop"] if e["state"] == "full_size"])
+
     def test_photoshop_review_gates_separate_preview_and_batch_and_use_verified_png(self):
         args = self.desktop_plan()
         with patch("portrait_edit.photoshop.render", side_effect=self.mock_desktop_render) as render:
             self.assertEqual(self.auto_cli("preview", "--job", self.job, "--photoshop")["photoshop_planned"], 2)
             render.assert_not_called()
             preview = self.auto_cli("preview", "--job", self.job, "--confirmed", "--photoshop")
+            self.assertEqual(preview["counts"], {"full_size": 2})
+            render.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "尚未完成对照"):
+                self.with_plugin(automatic.finish, self.job, "run-001", reviewed=True, photoshop=True)
+            preview = self.review_renders(preview)
             self.assertEqual(preview["status"], "needs_photoshop_check")
             self.assertEqual(preview["counts"], {"inspect": 1, "keep": 1})
             first = preview["photoshop"][0]
@@ -500,6 +521,10 @@ class LightroomWorkflow(unittest.TestCase):
                 self.with_plugin(automatic.finish, self.job, "run-001", photoshop=True)
             batch = self.auto_cli("finish", *args, "--reviewed", "--photoshop")
             self.assertEqual(self.counts(), [1, 1, 1])
+            self.assertEqual(render.call_count, 1)
+            with self.assertRaisesRegex(ValueError, "尚未完成对照"):
+                automatic.export(self.job, "run-001")
+            batch = self.review_renders(batch)
             self.assertEqual(batch["status"], "needs_photoshop_check")
             self.assertEqual(render.call_count, 2)
             second = batch["photoshop"][1]
@@ -545,6 +570,7 @@ class LightroomWorkflow(unittest.TestCase):
             self.assertEqual((preflight["skin_photos"], preflight["skin_regions"]), (2, 2))
             host.assert_not_called()
             run = self.auto_cli("preview", "--job", self.job, "--photoshop", "--confirmed")
+            run = self.review_renders(run)
             old = run["photoshop"][0]["check_key"]
             self.auto_cli("photoshop", *args, "--accept", old)
             self.plan["retouch_strength"] = "refined"
@@ -552,10 +578,11 @@ class LightroomWorkflow(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "重新试修"):
                 self.with_plugin(automatic.finish, self.job, "run-001", reviewed=True, photoshop=True)
             self.assertEqual(self.counts(), [1, 0, 1])
-            changed = self.auto_cli("photoshop", *args, "--apply")["photoshop"][0]
+            changed = self.review_renders(self.auto_cli("photoshop", *args, "--apply"))["photoshop"][0]
             self.assertNotEqual(changed["check_key"], old)
             self.auto_cli("photoshop", *args, "--accept", changed["check_key"])
             batch = self.auto_cli("finish", *args, "--reviewed", "--photoshop")
+            batch = self.review_renders(batch)
             self.assertEqual(batch["status"], "needs_photoshop_check")
             page = Path(batch["comparison"]).read_text("utf-8")
             for term in ("同组肤色对照", "精致人像", "面颊", "细节强度比 0.98"):
@@ -579,8 +606,11 @@ class LightroomWorkflow(unittest.TestCase):
                     instruction="Photoshop 去痘", stop_when="保留细节")] if decision else []
             self.compile_plan()
             preview = self.auto_cli("preview", "--job", self.job, "--confirmed", "--photoshop")
+            preview = self.review_renders(preview)
             self.assertEqual(preview["status"], "awaiting_review")
             done = self.auto_cli("finish", "--job", self.job, "--run", "run-001", "--photoshop", "--reviewed")
+            self.assertEqual(self.review_renders(done)["status"], "ready_for_export")
+            done = self.auto_cli("export", "--job", self.job, "--run", "run-001")
             self.assertEqual(done["status"], "delivered")
             self.assertEqual(done["photoshop_states"], {"keep": 1, "manual": 2})
             render.assert_not_called()
@@ -589,6 +619,7 @@ class LightroomWorkflow(unittest.TestCase):
         args = self.desktop_plan()
         with patch("portrait_edit.photoshop.render", side_effect=RuntimeError("host unavailable")):
             failed = self.auto_cli("preview", "--job", self.job, "--confirmed", "--photoshop")
+            failed = self.review_renders(failed)
         self.assertEqual(failed["status"], "photoshop_incomplete")
         from portrait_edit.photoshop_run import execute as desktop
         old_key = failed["photoshop"][0]["check_key"]
@@ -602,12 +633,150 @@ class LightroomWorkflow(unittest.TestCase):
             self.compile_plan()
             with self.assertRaisesRegex(ValueError, "重新试修"):
                 self.with_plugin(automatic.finish, self.job, "run-001", reviewed=True, photoshop=True)
-            changed = self.auto_cli("photoshop", *args, "--apply")["photoshop"][0]
+            changed = self.review_renders(self.auto_cli("photoshop", *args, "--apply"))["photoshop"][0]
             self.assertEqual(changed["state"], "inspect")
             self.assertNotEqual(changed["output"], retry["output"])
             self.assertTrue(Path(retry["output"]).is_file())
             with self.assertRaisesRegex(ValueError, "已失效"):
                 desktop(self.job, "run-001", accept=[retry["check_key"]])
+
+    def test_full_size_can_discard_and_add_candidates_but_never_cross_photos(self):
+        args = self.desktop_plan()
+        with patch("portrait_edit.photoshop.render", side_effect=self.mock_desktop_render) as host:
+            run = self.auto_cli("preview", "--job", self.job, "--confirmed", "--photoshop")
+            first, other = run["photoshop"]
+            self.assertNotEqual(first["review_key"], other["review_key"])
+            self.assertEqual(first["size"], [20, 40])
+            self.assertEqual(first["steps"][0]["action"], "clone_patch")
+            self.assertFalse(other["steps"])
+            crop = self.auto_cli("photoshop", *args, "--crop", first["review_key"], 10, 21)["crops"][0]
+            self.assertEqual(crop["box"], [0, 0, 20, 40])
+            with Image.open(crop["input"]) as image, Image.open(first["input"]) as original:
+                self.assertEqual(image.tobytes(), original.tobytes())
+            result = self.submit([self.assessment(first, [])])
+            self.assertEqual(result["counts"], {"keep": 1, "full_size": 1})
+            host.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "尚未完成"):
+                self.with_plugin(automatic.finish, self.job, "run-001", reviewed=True, photoshop=True)
+            action = dict(action="portrait_detail", area="iris", adjustments=dict(light=1),
+                          polygon=[[.25, .3], [.28, .3], [.28, .35], [.25, .35]])
+            item = dict(self.plan["photos"][0]["photoshop_review"][0], photoshop_action=action, location="虹膜")
+            assessment = self.assessment(other, [item])
+            saved = self.job / "invalid.json"
+            for rejected in ([assessment]*2, [dict(assessment, tone=" ")], [self.assessment(first)],
+                             [dict(assessment, review_key="a"*64)], [dict(assessment, reviewed=True)]):
+                saved.write_text(json.dumps(dict(photos=rejected)), "utf-8")
+                with self.assertRaises(ValueError):
+                    photoshop_run.execute(self.job, "run-001", assess=saved)
+            host.assert_not_called()
+            result = self.submit([assessment])
+            self.assertEqual(host.call_args.args[0]["render_path"], other["input"])
+            self.assertEqual(result["photoshop"][1]["layers"], {"P1.light": 100})
+            self.assertEqual(result["photoshop"][1]["steps"][0]["strength"], "natural")
+            with self.assertRaisesRegex(ValueError, "已更改"):
+                Path(other["input"]).write_bytes(Path(first["input"]).read_bytes())
+                photoshop_run.execute(self.job, "run-001", accept=[result["photoshop"][1]["check_key"]])
+
+    def test_automatic_and_visual_layer_fallback_preserve_unrelated_edits(self):
+        args = self.desktop_plan()
+        self.plan["photos"][0]["photoshop_review"][0]["photoshop_action"] = dict(
+            action="skin_retouch", area="cheek", adjustments=dict(smooth=2, light=1, red=-1),
+            polygon=[[.2,.3], [.3,.3], [.3,.4], [.2,.4]])
+        self.compile_plan()
+        calls = []
+        def worker(row, preview, steps, folder):
+            calls.append((row["sha256"], steps[0]["_opacity"], steps[0].get("adjustments", {})))
+            result = self.mock_desktop_render(row, preview, steps, folder)
+            if "smooth" in steps[0].get("adjustments", {}):
+                raise LayerIssue("P1.smooth", "纹理损失")
+            return result
+        with patch("portrait_edit.photoshop.render", side_effect=worker):
+            preview = self.review_renders(self.auto_cli("preview", "--job", self.job, "--confirmed", "--photoshop"))
+            first = preview["photoshop"][0]
+            self.assertEqual([c[1]["smooth"] for c in calls], [100, 50, 0])
+            self.assertEqual(len({c[0] for c in calls}), 1)
+            self.assertEqual(calls[-1][2], {"red": -1, "light": 1})
+            self.assertEqual(first["state"], "inspect")
+            with self.assertRaisesRegex(ValueError, "图层编号"):
+                photoshop_run.execute(self.job, "run-001", reduce=[first["check_key"], "P1.smooth"])
+            half = self.auto_cli("photoshop", *args, "--reduce", first["check_key"], "P1.color",
+                                 "--reason", "脸色偏淡")["photoshop"][0]
+            self.assertNotEqual(first["check_key"], half["check_key"])
+            with self.assertRaisesRegex(ValueError, "已失效"):
+                photoshop_run.execute(self.job, "run-001", accept=[first["check_key"]])
+            revised = self.auto_cli("photoshop", *args, "--reduce", half["check_key"], "P1.color")
+            last = revised["photoshop"][0]
+            self.assertEqual(last["layers"], {"P1.light": 100, "P1.color": 0, "P1.smooth": 0})
+            self.assertEqual(calls[-1][2], {"light": 1})
+            self.assertEqual(len(last["history"]), 4)
+            page = Path(revised["comparison"]).read_text("utf-8")
+            for step in last["history"]:
+                psd = self.job / "runs/run-001" / step["folder"] / "retouch.psd"
+                self.assertTrue(psd.is_file())
+                self.assertEqual(str(psd), step["psd"])
+                self.assertIn(psd.as_uri(), page)
+            self.auto_cli("photoshop", *args, "--accept", last["check_key"])
+            batch = self.review_renders(self.auto_cli("finish", *args, "--reviewed", "--photoshop"))
+            remaining = batch["photoshop"][1]
+            result = self.auto_cli("photoshop", *args, "--rollback", remaining["check_key"], "P1.patch")
+            self.assertEqual(result["status"], "ready_for_export")
+            self.assertEqual(result["photoshop"][1]["state"], "rejected")
+            delivery = self.auto_cli("export", *args, "--profile", "social")
+            self.assertEqual((delivery["full_size_count"], delivery["revised_count"]), (3, 2))
+            photos = json.loads(Path(delivery["manifest"]).read_bytes())["photos"]
+            self.assertEqual(photos[0]["photoshop"]["applied"][0]["adjustments"], {"light": 1})
+            self.assertEqual(photos[1]["actions"], [])
+            self.assertEqual(photos[0]["photoshop"]["psd"], last["psd"])
+
+    def test_failure_without_layer_identity_stops_without_guessing(self):
+        self.desktop_plan()
+        with patch("portrait_edit.photoshop.render", side_effect=ValueError("色彩配置已更改")) as worker:
+            preview = self.review_renders(self.auto_cli("preview", "--job", self.job, "--confirmed", "--photoshop"))
+            self.assertEqual(worker.call_count, 1)
+            self.assertEqual(preview["photoshop"][0]["state"], "failed")
+            self.assertFalse(preview["photoshop"][0]["history"])
+            self.assertEqual(self.counts(), [1, 0, 1])
+
+    def test_revising_a_reviewed_representative_revokes_batch_without_new_copies(self):
+        args = self.desktop_plan()
+        with patch("portrait_edit.photoshop.render", side_effect=self.mock_desktop_render):
+            trial = self.review_renders(self.auto_cli("preview", "--job", self.job, "--confirmed", "--photoshop"))
+            first = trial["photoshop"][0]["check_key"]
+            self.auto_cli("photoshop", *args, "--accept", first)
+            batch = self.review_renders(self.auto_cli("finish", *args, "--reviewed", "--photoshop"))
+            self.auto_cli("photoshop", *args, "--accept", batch["photoshop"][1]["check_key"])
+            changed = self.auto_cli("photoshop", *args, "--reduce", first, "P1.patch")
+            self.assertEqual(changed["status"], "needs_photoshop_check")
+            self.assertEqual(len(changed["photoshop"]), 2)
+            key = changed["photoshop"][0]["check_key"]
+            state = self.auto_cli("photoshop", *args, "--accept", key)
+            self.assertEqual(state["status"], "awaiting_review")
+            with self.assertRaisesRegex(ValueError, "请审阅"):
+                automatic.export(self.job, "run-001")
+            done = self.auto_cli("finish", *args, "--reviewed", "--photoshop")
+            self.assertEqual(done["photoshop_count"], 2)
+            self.assertEqual(self.counts(), [1,1,1])
+
+    def test_previous_completed_desktop_job_allows_export_but_requires_new_visual_checks_to_edit(self):
+        args = self.desktop_plan()
+        for p in self.plan["photos"]:
+            p["photoshop_review"] = []
+        self.compile_plan()
+        self.adobe("preview", confirmed=True)
+        self.adobe("batch", confirmed=True)
+        folder = self.job / "runs/run-001"
+        rows = {r["uuid"]:r for phase in ("preview", "batch")
+                for r in json.loads((folder / f"{phase}.json").read_bytes())["photos"]}
+        data = dict(schema_version="photoshop/1", records={}, batch=True)
+        tasks = photoshop_run._tasks(verified_steps(self.job)[0], rows, folder, data)
+        data["preview"] = photoshop_run._preview_version(tasks)
+        (folder/"photoshop.json").write_text(json.dumps(data), "utf-8")
+        self.assertEqual(self.auto_cli("export", *args)["photoshop_states"], {"keep": 3})
+        with self.assertRaisesRegex(ValueError, "全尺寸复核"):
+            self.with_plugin(automatic.finish, self.job, "run-001", reviewed=True, photoshop=True)
+        upgraded = self.auto_cli("photoshop", *args, "--apply")
+        self.assertEqual(upgraded["counts"], {"full_size": 2})
+        self.assertEqual(self.counts(), [1,1,1])
 
     def test_adobe_queue_confirmations_result_verification_and_resume(self):
         self.adobe_plan()

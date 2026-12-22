@@ -6,7 +6,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import skin
+from . import portrait, skin
 from .adobe_steps import ASSESSMENT, LABELS, build_steps
 
 _ICONS = {
@@ -198,6 +198,8 @@ def _photoshop_section(photos: list[dict], strength: str) -> str:
                 label = LABELS[action["action"]] + "（拟执行）"
                 if action["action"] == "skin_retouch":
                     fields += (("局部参数", skin.describe(dict(action, strength=strength))),)
+                elif action["action"] in ("portrait_detail", "clone_region"):
+                    fields += (("局部参数", portrait.describe(dict(action, strength=strength))),)
                 else:
                     fields += (("目标 / 取样", f'{action["target"]} / {action["sample"]}，半径为短边的 {action["radius"]:.2%}'),)
             suggestions.append(_proposal(label, fields))
@@ -229,6 +231,8 @@ def _step_summary(photo):
             label = LABELS[step["action"]]
             if step["action"] == "skin_retouch":
                 label += " · " + skin.describe(step)
+            elif step["action"] in ("portrait_detail", "clone_region"):
+                label += " · " + portrait.describe(step)
             if "alternative_to" in step:
                 label += f' · 曝光 {step["options"]["exposure"]:+g}，与 {step["alternative_to"]} 二选一'
             parts.append(f'<p><b>{step["id"]}　{label}</b><br>{_escape(step["instruction"])}</p>')

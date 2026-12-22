@@ -16,8 +16,8 @@ from .scanner import scan_lightroom_manifest
 
 
 def start(source, *, stars=None, snapshot=None, source_root=None, rating_source="final", latest=False,
-          skip=(), workdir=None, file_format="jpeg", quality=None, destination=None):
-    settings = output_settings(file_format, quality, destination)
+          skip=(), workdir=None, file_format="jpeg", quality=None, destination=None, profile=None, long_edge=None):
+    settings = output_settings(file_format, quality, destination, profile=profile, long_edge=long_edge)
     options = dict(stars=stars, source_root=source_root, rating_source=rating_source, latest=latest)
     if stars is None or snapshot is None:
         stats = inspect_ratings(source, **options)
@@ -40,7 +40,7 @@ def start(source, *, stars=None, snapshot=None, source_root=None, rating_source=
             "skipped": selection["skipped"], "output": settings}
 
 
-def _settings(job, file_format=None, quality=None, destination=None):
+def _settings(job, file_format=None, quality=None, destination=None, profile=None, long_edge=None):
     config = job / "auto.json"
     saved = {}
     if config.exists():
@@ -49,9 +49,10 @@ def _settings(job, file_format=None, quality=None, destination=None):
                 or data.get("manifest_digest") != digest(load_json(job / "manifest.json"))):
             raise ValueError("自动出片配置与本批清单不一致，请核对批次目录")
         saved = data.get("output")
-        if not isinstance(saved, dict) or set(saved) != {"format", "quality", "destination"}:
+        fields = {"format", "quality", "destination"}
+        if not isinstance(saved, dict) or set(saved) not in (fields, fields | {"profile", "long_edge"}):
             raise ValueError("自动出片配置不完整，请检查 auto.json")
-    return output_settings(file_format, quality, destination, defaults=saved)
+    return output_settings(file_format, quality, destination, defaults=saved, profile=profile, long_edge=long_edge)
 
 
 def preview(job, *, confirmed=False, photoshop=False):
@@ -72,10 +73,10 @@ def preview(job, *, confirmed=False, photoshop=False):
         if missing:
             raise ValueError("请逐张看图并补齐 photoshop_review，尚未评估 " + "、".join(missing))
         result["photoshop_planned"] = sum(bool(p["desktop"]) for p in check["photos"])
+        result["retouch_strength"] = check["retouch_strength"]
         areas = [(p["uuid"], s) for p in check["photos"] for s in p["desktop"] if s["action"] == "skin_retouch"]
         if areas:
-            result.update(retouch_strength=areas[0][1]["strength"], skin_regions=len(areas),
-                          skin_photos=len({uuid for uuid, _ in areas}))
+            result.update(skin_regions=len(areas), skin_photos=len({uuid for uuid, _ in areas}))
     if not confirmed:
         return {**result, "status": "awaiting_preview_confirmation"}
     run = adobe_run.execute(job, "preview", confirmed=confirmed)
@@ -89,10 +90,10 @@ def finish(job, run, *, reviewed=False, photoshop=False, **options):
         raise ValueError("请先查看本次代表照，明确认可本版效果并确认批量出片")
     job = Path(job).expanduser().resolve()
     settings = _settings(job, **options)
-    photoshop_run.before_batch(job, run, photoshop)
+    reviewed_version = photoshop_run.before_batch(job, run, photoshop)
     batch = adobe_run.execute(job, "batch", run=run, confirmed=reviewed)
     if photoshop:
-        state = photoshop_run.execute(job, run, apply=True, batch=True)
+        state = photoshop_run.execute(job, run, apply=True, batch=True, reviewed_version=reviewed_version)
         if state["status"] != "ready_for_export":
             return {**state, "output": settings}
         batch["report"] = state["comparison"]

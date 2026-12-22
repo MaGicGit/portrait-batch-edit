@@ -27,6 +27,8 @@ def _output_options(parser, *, default=None):
     parser.add_argument("--format", dest="file_format", default=default, type=str.lower,
                         choices=(*EXTENSIONS, *ALIASES), help="成片格式，默认 JPEG")
     parser.add_argument("--quality", type=int, help="JPEG 或 WebP 质量 1～100，默认 92。PNG、TIFF 请省略")
+    parser.add_argument("--profile", choices=("original", "social", "print"), help="原尺寸、社交平台或打印")
+    parser.add_argument("--long-edge", type=int, help="限制长边像素，只缩小，不放大")
     parser.add_argument("--destination", help="成片父目录，每次新建 export-编号/photos，默认在批次的 final 下")
 
 
@@ -47,13 +49,18 @@ def _auto_commands(sub):
     preview.set_defaults(handler=automatic.preview)
     preview.add_argument("--job", required=True)
     preview.add_argument("--confirmed", action="store_true", help="用户已明确确认创建代表照虚拟副本")
-    preview.add_argument("--photoshop", action="store_true", help="按看图方案在本机 Photoshop 精修代表照")
+    preview.add_argument("--photoshop", action="store_true", help="代表照显影后，逐张全尺寸复核再按需精修")
     retouch = stages.add_parser("photoshop", help="查看本机精修对照，续做或登记当前对话的逐张检查")
     retouch.set_defaults(handler=photoshop_run.execute)
     retouch.add_argument("--job", required=True)
     retouch.add_argument("--run", required=True)
+    retouch.add_argument("--reason", default="", help="逐层降强度或回退的看图依据")
     operation = retouch.add_mutually_exclusive_group()
     operation.add_argument("--apply", action="store_true", help="本机执行尚未完成的精修，保留已有结果")
+    operation.add_argument("--assess", metavar="JSON", help="登记已逐张看过的显影图，按全尺寸复核结果精修")
+    operation.add_argument("--crop", nargs="+", default=(), metavar="VALUE", help="复核编号及像素中心 X Y，生成 1:1 裁片")
+    operation.add_argument("--reduce", nargs="+", default=(), metavar="VALUE", help="check_key 和图层编号，减半，已减半则回退")
+    operation.add_argument("--rollback", nargs="+", default=(), metavar="VALUE", help="check_key 和需直接回退的图层编号")
     operation.add_argument("--accept", nargs="+", default=(), metavar="KEY", help="Codex 已看图通过的 check_key")
     operation.add_argument("--reject", nargs="+", default=(), metavar="KEY", help="保留 Lightroom 效果的 check_key")
     for name, handler, help_text in (("finish", automatic.finish, "审片认可后批量显影并导出成片"),
@@ -65,7 +72,7 @@ def _auto_commands(sub):
         _output_options(stage)
         if name == "finish":
             stage.add_argument("--reviewed", action="store_true", help="用户已看过并明确认可本版代表照，确认批量")
-            stage.add_argument("--photoshop", action="store_true", help="只对方案标记的其余照片进行本机精修")
+            stage.add_argument("--photoshop", action="store_true", help="对其余照片逐张全尺寸复核，按需精修")
         else:
             source = stage.add_mutually_exclusive_group()
             source.add_argument("--include-adobe", action="store_true", help="采用已通过审片的 Adobe 连接器结果")

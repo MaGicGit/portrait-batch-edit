@@ -8,7 +8,7 @@ import shutil
 from collections import Counter
 from pathlib import Path
 
-from PIL import Image, features
+from PIL import Image, ImageFilter, features
 
 from .adobe_run import _allocate, _hash_file, delivery_sources
 from .photoshop_run import enabled_for, use_results
@@ -17,8 +17,18 @@ EXTENSIONS = {"jpeg": "jpg", "png": "png", "tiff": "tif", "webp": "webp"}
 ALIASES = {"jpg": "jpeg", "tif": "tiff"}
 
 
-def output_settings(file_format=None, quality=None, destination=None, *, defaults=None):
+def output_settings(file_format=None, quality=None, destination=None, *, defaults=None, profile=None, long_edge=None):
     saved = {} if defaults is None else defaults
+    if profile is None:
+        profile = saved.get("profile", "original")
+        if long_edge is None:
+            long_edge = saved.get("long_edge")
+    if profile not in ("original", "social", "print"):
+        raise ValueError("未知输出用途")
+    if long_edge is None and profile == "social":
+        long_edge = 2048
+    if long_edge is not None and (type(long_edge) is not int or not 256 <= long_edge <= 30000):
+        raise ValueError("输出长边须为 256～30000 像素")
     if file_format is None:
         file_format = saved.get("format", "jpeg")
     if not isinstance(file_format, str):
@@ -27,10 +37,11 @@ def output_settings(file_format=None, quality=None, destination=None, *, default
     fmt = ALIASES.get(fmt, fmt)
     if fmt not in EXTENSIONS:
         raise ValueError("请选择 JPEG、PNG、TIFF 或 WebP")
-    if quality is None and fmt == saved.get("format"):
+    if quality is None and fmt == saved.get("format") and profile == saved.get("profile", "original"):
         quality = saved["quality"]
     if fmt in ("jpeg", "webp"):
-        quality = 92 if quality is None else quality
+        if quality is None:
+            quality = {"social": 90, "print": 97, "original": 92}[profile]
         if type(quality) is not int or not 1 <= quality <= 100:
             raise ValueError("JPEG 和 WebP 质量须为 1～100 的整数")
     elif quality is not None:
@@ -47,13 +58,15 @@ def output_settings(file_format=None, quality=None, destination=None, *, default
         if parent.exists() and not parent.is_dir():
             raise ValueError(f"成片目录已被文件占用 {parent}")
         destination = str(parent)
-    return {"format": fmt, "quality": quality, "destination": destination}
+    return {"format": fmt, "quality": quality, "destination": destination, "profile": profile, "long_edge": long_edge}
 
 
-def _transcode(photo, out, fmt, quality):
+def _transcode(photo, out, fmt, quality, profile):
     options = {}
     if photo.info.get("icc_profile"):
         options["icc_profile"] = photo.info["icc_profile"]
+    if profile == "print" and fmt != "webp":
+        options["dpi"] = (300, 300)
     if fmt == "jpeg":
         if photo.mode == "RGBA":
             if photo.getextrema()[3][0] != 255:
@@ -67,25 +80,38 @@ def _transcode(photo, out, fmt, quality):
     photo.save(out, format=fmt.upper(), **options)
 
 
-def _encode(row, target, fmt, quality):
+def _encode(row, target, settings):
+    fmt, quality = settings["format"], settings["quality"]
+    profile, limit = settings["profile"], settings["long_edge"]
+    original_size = row["size"]
+    scale = min(1, limit / max(original_size)) if limit else 1
+    size = [max(1, round(v*scale)) for v in original_size]
+    copy = fmt == "png" and profile == "original" and size == original_size
     source = Path(row["render_path"])
     with source.open("rb") as stream, target.open("xb") as out:
-        if fmt == "png":
+        if copy:
             shutil.copyfileobj(stream, out)
         else:
             with Image.open(stream) as photo:
                 if (photo.format != "PNG" or photo.mode not in ("RGB", "RGBA")
                         or getattr(photo, "is_animated", False) or list(photo.size) != row["size"]):
                     raise ValueError(f"显影图格式或尺寸异常 {source}")
-                _transcode(photo, out, fmt, quality)
+                output = photo if size == original_size else photo.resize(tuple(size), Image.Resampling.LANCZOS)
+                if profile != "original":
+                    radius, amount = (.6, 24) if profile == "social" else (1.1, 32)
+                    sharpened = output.convert("RGB").filter(ImageFilter.UnsharpMask(radius, amount, 4))
+                    if output.mode == "RGBA":
+                        sharpened.putalpha(output.getchannel("A"))
+                    output = sharpened
+                _transcode(output, out, fmt, quality, profile)
     with Image.open(target) as check:
-        if check.format != fmt.upper() or list(check.size) != row["size"]:
+        if check.format != fmt.upper() or list(check.size) != size:
             raise ValueError(f"成片格式或尺寸与请求不符 {target}")
         check.load()
     checksum = _hash_file(target)
-    if fmt == "png" and checksum != row["sha256"]:
+    if copy and checksum != row["sha256"]:
         raise ValueError(f"PNG 复制校验失败 {target}")
-    return checksum
+    return checksum, size
 
 
 def export_final(job: Path, run: str, settings: dict, *, include_adobe=False, lightroom_only=False):
@@ -110,20 +136,24 @@ def export_final(job: Path, run: str, settings: dict, *, include_adobe=False, li
             row = sources[photo["uuid"]]
             stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(row["source_path"]).stem)[:64]
             filename = f"{i:05d}_{stem}.{EXTENSIONS[fmt]}"
-            checksum = _encode(row, partial / filename, fmt, quality)
+            checksum, size = _encode(row, partial / filename, settings)
             photos.append({**{k: row[k] for k in ("source_path", "catalog_id", "uuid", "copy_uuid",
-                                                   "copy_stamp", "size", "actions")},
+                                                   "copy_stamp", "actions")},
+                           "size": size, "input_size": row["size"],
                            **({"photoshop": row["photoshop"]} if desktop else {}),
                            "representative": photo["preview"], "style_group": photo["style_group"],
                            "input_sha256": row["sha256"], "file_name": filename, "sha256": checksum})
 
     summary = {"schema_version": "delivery/1", "run": run, "format": fmt, "quality": quality,
+               "profile": settings["profile"], "long_edge": settings["long_edge"],
                "develop_revision": steps["develop_revision"], "review_revision": steps["review_revision"],
                "photo_count": len(photos), "adobe_count": sum(bool(p["actions"]) for p in photos) if include_adobe else 0}
     if desktop:
         counts = Counter(p["photoshop"]["state"] for p in photos)
         summary.update(photoshop_count=counts["accepted"], photoshop_states=dict(counts))
         summary["skin_count"] = sum("skin_retouch" in p["actions"] for p in photos)
+        summary["full_size_count"] = sum("assessment" in p["photoshop"] for p in photos)
+        summary["revised_count"] = sum(bool(p["photoshop"].get("history")) for p in photos)
     pending = folder / "delivery.json.partial"
     with pending.open("x", encoding="utf-8", newline="\n") as stream:
         json.dump({**summary, "photos": photos}, stream, ensure_ascii=False, sort_keys=True, indent=2)
